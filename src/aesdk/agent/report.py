@@ -4,10 +4,40 @@ from __future__ import annotations
 
 import html
 import json
+import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import yaml
+
+
+@dataclass(frozen=True)
+class _ReportPaths:
+    project: Path
+    destination: Path
+
+    def href(self, path: Path) -> str:
+        try:
+            relative = os.path.relpath(path, self.destination)
+        except ValueError:  # Separate Windows drives
+            return path.as_uri()
+        return quote(Path(relative).as_posix())
+
+
+def _event_chain_status(events: list[dict[str, Any]]) -> tuple[str, str]:
+    if not events:
+        return "recorded", "No events to check."
+    from aesdk.trace.blob import BlobEvent, verify_event_chain
+
+    try:
+        valid, errors = verify_event_chain(BlobEvent.from_dict(event) for event in events)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return "warn", "The event chain could not be checked. Review the original replication record."
+    if not valid:
+        return "block", f"Event chain mismatch. Check the original record before relying on these results. {errors[0]}"
+    return "pass", "Event hashes and ordering match the recorded chain."
 
 
 def write_workflow_report(
@@ -18,25 +48,44 @@ def write_workflow_report(
 ) -> Path:
     """Write a human-readable HTML report from an AESDK replication blob."""
 
-    blob_target = Path(blob_path)
-    data = json.loads(blob_target.read_text(encoding="utf-8"))
-    output = Path(output_path) if output_path else blob_target.with_suffix(".workflow.html")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    root = output.parent
+    blob_target = Path(blob_path).absolute()
+    data = json.loads(blob_target.read_text(encoding="utf-8-sig"))
+    output = Path(output_path) if output_path else Path(blob_path).with_suffix(".workflow.html")
+    if output.exists() and output.samefile(blob_target):
+        raise ValueError("Choose a report output file separate from the replication blob.")
+    root = _ReportPaths(blob_target.parent, output.parent.absolute())
 
-    events = data.get("events", [])
-    validate_event = _last_event(events, "validate")
-    execute_event = _last_event(events, "execute")
+    if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+        raise ValueError("Expected an AESDK replication blob with an events list.")
+    events = data["events"]
+    for index, event in enumerate(events, start=1):
+        if not isinstance(event, dict) or not isinstance(event.get("payload", {}), dict):
+            raise ValueError(f"Invalid event or payload at timeline row {index}.")
+    chain_status, chain_message = _event_chain_status(events)
+    # A new proposal or validation supersedes the previous execution.
+    validate_event = execute_event = None
+    for event in events:
+        if event.get("event_type") in {"init", "propose_model"}:
+            validate_event = execute_event = None
+        elif event.get("event_type") == "validate":
+            validate_event, execute_event = event, None
+        elif event.get("event_type") == "execute":
+            execute_event = event
     validation_status = (validate_event or {}).get("payload", {}).get("status", "not recorded")
     execution_payload = (execute_event or {}).get("payload", {})
     execution_status = execution_payload.get("status", "not recorded")
     language = execution_payload.get("language", "")
     diagnostics = execution_payload.get("diagnostics", [])
     artifacts = execution_payload.get("artifacts", {})
-    ai_use = _ai_use_from_events(events)
+    ai_use = _ai_use_from_events(events, root.project)
     passport = _load_ai_passport(data, blob_target.parent, ai_use)
     passport_status = passport.get("status", "not recorded") if passport else "not recorded"
     review_message = _review_message(validation_status, execution_status, passport_status)
+
+    if chain_status == "block":
+        review_message = "The event chain failed verification. Review the workflow timeline before using the recorded statuses."
+    elif chain_status == "warn":
+        review_message += " The event chain could not be verified."
 
     rows = "\n".join(_event_row(index, event) for index, event in enumerate(events, start=1))
     validation_rows = _validation_rows(validate_event)
@@ -51,7 +100,7 @@ def write_workflow_report(
 
     ai_rows = _ai_use_rows(root, ai_use, passport)
     evidence_rows = _ai_evidence_rows(root, passport)
-    sibling_links = _sibling_artifacts(blob_target.parent, output)
+    sibling_links = _sibling_artifacts(root, output.absolute())
     document = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -83,6 +132,7 @@ def write_workflow_report(
     h3 {{ margin: 0 0 8px; font-size: 15px; }}
     p {{ margin: 0 0 10px; }}
     a {{ color: var(--blue); text-decoration: none; }}
+    a:focus-visible {{ outline: 3px solid var(--blue); outline-offset: 3px; }}
     a:hover {{ text-decoration: underline; }}
     code {{ word-break: break-all; font-family: Consolas, Menlo, monospace; font-size: .94em; }}
     .muted {{ color: var(--muted); }}
@@ -106,7 +156,7 @@ def write_workflow_report(
     th {{ color: var(--muted); background: var(--soft); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }}
     td:first-child {{ font-weight: 600; }}
     .evidence-grid {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }}
-    .file-card h3 {{ overflow-wrap: anywhere; }}
+    .file-card, h1, td {{ overflow-wrap: anywhere; }}
     .hash {{ color: var(--muted); font-size: 12px; }}
     @media (max-width: 960px) {{ .summary {{ grid-template-columns: 1fr 1fr; }} .summary-note {{ grid-column: 1 / -1; }} .evidence-grid {{ grid-template-columns: 1fr 1fr; }} }}
     @media (max-width: 640px) {{ main, .header-inner {{ padding-left: 16px; padding-right: 16px; }} .summary, .evidence-grid {{ grid-template-columns: 1fr; }} .section-head {{ display: block; }} }}
@@ -124,7 +174,7 @@ def write_workflow_report(
     <div class="summary-note">
       <div class="label">Review Summary</div>
       <p>{_esc(review_message)}</p>
-      <p class="muted">This report is intended for research review: it records what AESDK checked, what ran, and which files support replication.</p>
+      <p class="muted">The summary covers the latest proposal. The <a href="#timeline">timeline</a> includes earlier checks and runs.</p>
     </div>
     <div class="metric-card"><div class="label">Validation</div><div class="metric-value">{_status_pill(validation_status)}</div></div>
     <div class="metric-card"><div class="label">Execution</div><div class="metric-value">{_status_pill(execution_status)}</div></div>
@@ -199,8 +249,8 @@ def write_workflow_report(
 
   <section>
     <div class="section-head">
-      <h2>Workflow Timeline</h2>
-      <p class="section-note">Audit events recorded in the AESDK replication blob.</p>
+      <h2 id="timeline">Workflow Timeline</h2>
+      <p class="section-note">{_status_pill(chain_status, "Event chain / " + chain_status)} {_esc(chain_message)}</p>
     </div>
     <div class="table-wrap">
       <table>
@@ -218,6 +268,7 @@ def write_workflow_report(
 </body>
 </html>
 """
+    output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(document, encoding="utf-8")
     return output
 
@@ -229,12 +280,14 @@ def _last_event(events: list[dict[str, Any]], event_type: str) -> dict[str, Any]
     return None
 
 
-def _ai_use_from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
+def _ai_use_from_events(events: list[dict[str, Any]], folder: Path) -> dict[str, Any]:
     ai_use: dict[str, Any] = {}
     init_event = _last_event(events, "init")
     pap_path = (init_event or {}).get("payload", {}).get("pap_path")
     if pap_path:
-        pap = _load_structured(Path(str(pap_path)))
+        path = Path(str(pap_path))
+        local = folder / path
+        pap = _load_structured(local if local.is_file() else path)
         if isinstance(pap.get("ai_use"), dict):
             ai_use.update(pap["ai_use"])
     proposal_event = _last_event(events, "propose_model")
@@ -271,7 +324,8 @@ def _load_ai_passport(blob_data: dict[str, Any], folder: Path, ai_use: dict[str,
         path = candidate if candidate.is_absolute() else folder / candidate
         if path.exists() and path.is_file():
             try:
-                return json.loads(path.read_text(encoding="utf-8-sig"))
+                loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+                return loaded if isinstance(loaded, dict) else {}
             except json.JSONDecodeError:
                 return {}
     return {}
@@ -305,12 +359,12 @@ def _validation_rows(validate_event: dict[str, Any] | None) -> str:
     return "\n".join(rows)
 
 
-def _artifact_row(root: Path, key: str, value: Any) -> str:
+def _artifact_row(root: _ReportPaths, key: str, value: Any) -> str:
     return f"<tr><td>{_esc(_field_label(key))}</td><td>{_artifact_link(root, value)}</td></tr>"
 
 
-def _ai_use_rows(root: Path, ai_use: dict[str, Any], passport: dict[str, Any]) -> str:
-    if not ai_use:
+def _ai_use_rows(root: _ReportPaths, ai_use: dict[str, Any], passport: dict[str, Any]) -> str:
+    if not ai_use and not passport:
         return "<tr><td colspan=\"2\">No AI use metadata recorded in the proposal.</td></tr>"
     fields = [
         ("used", ai_use.get("used")),
@@ -374,7 +428,7 @@ def _ai_use_rows(root: Path, ai_use: dict[str, Any], passport: dict[str, Any]) -
     return "\n".join(rows) or "<tr><td colspan=\"2\">AI use metadata is empty.</td></tr>"
 
 
-def _ai_evidence_rows(root: Path, passport: dict[str, Any]) -> str:
+def _ai_evidence_rows(root: _ReportPaths, passport: dict[str, Any]) -> str:
     artifact_hashes = passport.get("artifact_hashes") if isinstance(passport, dict) else None
     if not isinstance(artifact_hashes, dict):
         return "<tr><td colspan=\"4\">No AI evidence passport was found.</td></tr>"
@@ -397,9 +451,9 @@ def _ai_evidence_rows(root: Path, passport: dict[str, Any]) -> str:
     return "\n".join(rows) or "<tr><td colspan=\"4\">No AI evidence files were listed.</td></tr>"
 
 
-def _format_ai_value(root: Path, key: str, value: Any) -> str:
+def _format_ai_value(root: _ReportPaths, key: str, value: Any) -> str:
     if key == "ai_passport_path":
-        return _artifact_row(root, key, value).split("<td>", 2)[-1].removesuffix("</td></tr>")
+        return _artifact_link(root, value)
     if isinstance(value, (list, tuple)):
         if key.endswith("_files") or key in {"code_files"}:
             return ", ".join(_artifact_link(root, item) for item in value)
@@ -407,26 +461,23 @@ def _format_ai_value(root: Path, key: str, value: Any) -> str:
     return _esc(value)
 
 
-def _artifact_record_link(root: Path, record: dict[str, Any]) -> str:
+def _artifact_record_link(root: _ReportPaths, record: dict[str, Any]) -> str:
     path_text = str(record.get("resolved_path") or record.get("original_path") or "")
     label = str(record.get("original_path") or path_text)
     return _artifact_link(root, path_text, label=label)
 
 
-def _artifact_link(root: Path, value: Any, *, label: str | None = None) -> str:
+def _artifact_link(root: _ReportPaths, value: Any, *, label: str | None = None) -> str:
     text = str(value)
     path = Path(text)
-    resolved = path if path.is_absolute() else root / path
-    if resolved.exists():
-        try:
-            href = resolved.relative_to(root).as_posix()
-        except ValueError:
-            href = resolved.as_posix()
-        return f"<a href=\"{_esc(href)}\">{_esc(label or text)}</a>"
+    resolved = root.project / path
+    if text and resolved.exists():
+        return f'<a href="{_esc(root.href(resolved))}">{_esc(label or text)}</a>'
     return _esc(label or text)
 
 
-def _sibling_artifacts(folder: Path, output: Path) -> str:
+def _sibling_artifacts(root: _ReportPaths, output: Path) -> str:
+    folder = root.project
     interesting = []
     for path in sorted(folder.iterdir()):
         if path == output or path.name.startswith("."):
@@ -455,9 +506,8 @@ def _sibling_artifacts(folder: Path, output: Path) -> str:
     for path in interesting:
         label = path.name + ("/" if path.is_dir() else "")
         items.append(
-            "<div class=\"artifact\">"
-            f"<h3>{_esc(label)}</h3>"
-            f"<a href=\"{_esc(path.relative_to(folder).as_posix())}\">{_esc(path.relative_to(folder).as_posix())}</a>"
+            '<div class="file-card">'
+            f'<a href="{_esc(root.href(path))}">{_esc(label)}</a>'
             "</div>"
         )
     return "\n".join(items)
@@ -478,10 +528,14 @@ def _review_message(validation_status: Any, execution_status: Any, passport_stat
     if "block" in statuses:
         return "This workflow has a blocked item. Resolve the listed issue before treating the analysis as replication-ready."
     if "warn" in statuses:
-        return "This workflow passed with warnings. A researcher should review the warning before relying on the results."
-    if "pass" in statuses:
-        return "AESDK did not record blocking issues for the analysis run and archived evidence shown below."
-    return "This report records the available workflow evidence; some statuses were not recorded."
+        return "A researcher should review the recorded warnings before relying on these results."
+    if validation_status != "pass":
+        return "No passing validation is recorded for the current proposal. Review the timeline before using these results."
+    if execution_status != "pass":
+        return "Validation passed. No successful execution is recorded after the latest validation."
+    if passport_status != "pass":
+        return "Validation and execution passed. No passing AI passport is recorded."
+    return "Validation, execution and the AI passport all passed."
 
 
 def _status_pill(status: Any, label: str | None = None) -> str:

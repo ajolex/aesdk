@@ -28,7 +28,14 @@ async def _elicit(*args):
 
 
 async def _session(callback):
-    params = StdioServerParameters(command=sys.executable, args=["-m", "aesdk", "mcp"])
+    import aesdk
+
+    # The stdio client filters PYTHONPATH. Test the same package as the parent.
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "aesdk", "mcp"],
+        env={"PYTHONPATH": str(Path(aesdk.__file__).resolve().parents[1])},
+    )
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write, elicitation_callback=_elicit) as session:
             await session.initialize()

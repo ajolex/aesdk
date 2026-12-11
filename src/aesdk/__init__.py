@@ -35,8 +35,10 @@ _EXPORTS = {
     "intake_prompt": "aesdk.agent",
     "intake_task": "aesdk.agent",
     "ols_assumption_report": "aesdk.data",
-    "prepare": "aesdk.agent",
-    "preflight": "aesdk.agent",
+    # Import directly because loading these submodules also binds their names
+    # on aesdk.agent, which can shadow the functions after e.g. run_analysis.
+    "prepare": "aesdk.agent.prepare",
+    "preflight": "aesdk.agent.preflight",
     "resolve_data_path": "aesdk.data",
     "run_analysis": "aesdk.agent",
     "run_setup": "aesdk.agent",

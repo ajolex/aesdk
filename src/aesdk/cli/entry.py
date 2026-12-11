@@ -1,8 +1,7 @@
 """Console-script entry point with a fast path for coding-agent hooks.
 
 Agent hooks run on every shell command or file write, so ``aesdk hook <event>``
-is dispatched here without importing Typer or the full CLI (which loads
-pandas/statsmodels). Everything else goes to the normal Typer app.
+is dispatched here without importing Typer or the full CLI. Everything else goes to the normal Typer app.
 """
 
 from __future__ import annotations

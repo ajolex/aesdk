@@ -171,6 +171,10 @@ aesdk agent run --method did --pap pap.yaml --proposal proposal.json --code-file
 aesdk agent report --blob .aesdk.json --output workflow.html
 ```
 
+If the console command is unavailable, try `python -m aesdk agent doctor` in the project environment. The `aesdk_version` field identifies the code Python loaded. If `installed_version` differs, check the active environment and `PYTHONPATH` before running an analysis.
+
+You can save a report in a separate folder with `--output reports/workflow.html`. Keep the project files in place so the links continue to work. The summary shows validation and execution for the latest proposal. After a new validation, an earlier execution remains in the timeline only. The report checks the recorded event hashes and their order. Use `aesdk audit verify-signature` separately to verify a signed blob.
+
 You can also print ready-to-use agent instructions:
 
 ```bash

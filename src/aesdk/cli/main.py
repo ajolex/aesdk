@@ -11,31 +11,12 @@ import sys
 from importlib.metadata import PackageNotFoundError, version
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import typer
 import yaml
 
-from aesdk.agent import (
-    agent_context,
-    append_interaction_log,
-    draft_pap,
-    intake_prompt,
-    intake_task,
-    preflight,
-    run_analysis,
-    run_setup,
-    write_ai_passport,
-    write_claude_runtime_metadata,
-    write_codex_runtime_metadata,
-    write_copilot_runtime_metadata,
-    write_review_diff,
-    write_workflow_report,
-)
-from aesdk.config import config
-from aesdk.core.project import Project
-from aesdk.governance.checks.citation_validator import verify_text
-from aesdk.governance.policy import ConformanceLevel
+from aesdk._version import __version__
 from aesdk.knowledge import (
     get_knowledge_pack,
     get_method_protocol,
@@ -49,18 +30,9 @@ from aesdk.knowledge import (
     load_source_inventory,
     validate_knowledge_base,
 )
-from aesdk.protocol.validator import RuleRegistry, Validator
-from aesdk.sandbox.runner import (
-    _R_EXECUTABLE_CANDIDATES,
-    _R_EXECUTABLE_ENV,
-    _STATA_EXECUTABLE_CANDIDATES,
-    _STATA_EXECUTABLE_ENV,
-    SandboxRunner,
-    infer_language_from_path,
-    normalize_language,
-)
-from aesdk.trace import replay_execute_events
-from aesdk.trace.blob import ReplicationBlob, sign_blob, verify_blob_signature
+
+if TYPE_CHECKING:
+    from aesdk.core.project import Project
 
 app = typer.Typer(help="Agentic Econometrics SDK")
 cite_app = typer.Typer(help="Citation utilities")
@@ -92,32 +64,6 @@ def _read_prompt_value(prompt: str | None, prompt_file: Path | None) -> str | No
     if prompt_file:
         return prompt_file.read_text(encoding="utf-8-sig")
     return prompt
-
-
-def _package_version() -> str:
-    try:
-        return version("aesdk")
-    except PackageNotFoundError:
-        try:
-            from aesdk._version import __version__
-        except Exception:
-            return "unknown"
-        return __version__
-
-
-def _resolve_executable(configured: str | None, candidates: tuple[str, ...]) -> str | None:
-    if configured:
-        configured_path = Path(configured)
-        if configured_path.exists():
-            return str(configured_path)
-        discovered = shutil.which(configured)
-        if discovered:
-            return discovered
-    for candidate in candidates:
-        discovered = shutil.which(candidate)
-        if discovered:
-            return discovered
-    return None
 
 
 def _method_from_pap_strategy(pap_path: Path) -> str:
@@ -160,6 +106,8 @@ def _save_preparation_blob(
     conformance: str,
     policy_version: str,
 ) -> tuple[Project, Any]:
+    from aesdk.core.project import Project
+
     project = Project.create(
         pap_path=pap,
         proposal_path=proposal,
@@ -179,6 +127,8 @@ def agent_context_cmd(
     depth: str = typer.Option("protocol", help="Context depth: protocol|full"),
     output_format: str = typer.Option("markdown", "--format", help="Output format: markdown|json|yaml"),
 ) -> None:
+    from aesdk.agent.context import agent_context
+
     ctx = agent_context(method, depth=depth)
     if output_format.lower() == "markdown":
         typer.echo(ctx.to_markdown())
@@ -209,6 +159,8 @@ def agent_preflight_cmd(
         help="Explicit dataset path for the data scan (overrides data.source in the PAP).",
     ),
 ) -> None:
+    from aesdk.agent.preflight import preflight
+
     result = preflight(
         method=method,
         pap_path=pap,
@@ -357,6 +309,8 @@ def agent_draft_pap_cmd(
     ),
     output: Path | None = typer.Option(None, help="Write YAML PAP to this path."),
 ) -> None:
+    from aesdk.agent.pap_draft import draft_pap
+
     pap = draft_pap(
         goal=goal,
         method=method,
@@ -400,6 +354,8 @@ def agent_intake_cmd(
     conformance: str = typer.Option("basic", help="Conformance level for the starter replication blob."),
     policy_version: str = typer.Option("1.0.0", help="Policy version tag for governance passport."),
 ) -> None:
+    from aesdk.agent.intake import intake_prompt, intake_task
+
     prompt_text = _read_prompt_value(prompt, prompt_file)
     if task is None and prompt_text is None:
         raise typer.BadParameter("Provide --task, --prompt, or --prompt-file.")
@@ -478,6 +434,8 @@ def agent_prepare_cmd(
     conformance: str = typer.Option("basic", help="Conformance level for the starter replication blob: basic|strict|regulated"),
     policy_version: str = typer.Option("1.0.0", help="Policy version tag for governance passport."),
 ) -> None:
+    from aesdk.agent.intake import intake_prompt, intake_task
+
     prompt_text = _read_prompt_value(prompt, prompt_file)
     active_output_dir = output_dir
     active_output_dir.mkdir(parents=True, exist_ok=True)
@@ -555,7 +513,12 @@ def agent_report_cmd(
     output: Path | None = typer.Option(None, help="Optional HTML report output path."),
     title: str = typer.Option("AESDK Workflow Report", help="Report title."),
 ) -> None:
-    target = write_workflow_report(blob_path=blob, output_path=output, title=title)
+    from aesdk.agent.report import write_workflow_report
+
+    try:
+        target = write_workflow_report(blob_path=blob, output_path=output, title=title)
+    except (ValueError, OSError, yaml.YAMLError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
     typer.echo(f"report_written={target}")
 
 
@@ -571,6 +534,8 @@ def agent_ai_passport_cmd(
         help="Write the passport even if AI evidence is incomplete and would otherwise block.",
     ),
 ) -> None:
+    from aesdk.agent.ai_passport import write_ai_passport
+
     result = write_ai_passport(pap_path=pap, proposal_path=proposal, output_path=output, summary_output_path=summary_output)
     typer.echo(f"ai_passport_written={result.path}")
     if result.summary_path:
@@ -590,6 +555,8 @@ def agent_review_diff_cmd(
     label_ai: str = typer.Option("ai_generated", help="Label for the AI draft side of the diff."),
     label_final: str = typer.Option("final_reviewed", help="Label for the final code side of the diff."),
 ) -> None:
+    from aesdk.agent.review import write_review_diff
+
     result = write_review_diff(
         ai_code_path=ai_code,
         final_code_path=final_code,
@@ -608,6 +575,8 @@ def agent_interaction_log_cmd(
     message: str = typer.Option(..., help="Interaction text to append."),
     source: str | None = typer.Option(None, help="Optional source, such as chat, code review, email, or meeting."),
 ) -> None:
+    from aesdk.agent.review import append_interaction_log
+
     normalized = speaker.strip().lower()
     if normalized not in {"human", "agent", "system", "other"}:
         raise typer.BadParameter("speaker must be human, agent, system, or other")
@@ -634,6 +603,8 @@ def agent_codex_runtime_cmd(
     sandbox_mode: str | None = typer.Option(None, help="Override sandbox mode when known."),
     timezone: str | None = typer.Option(None, help="IANA timezone for timestamps (default: system local time)."),
 ) -> None:
+    from aesdk.agent.runtime_metadata import write_codex_runtime_metadata
+
     result = write_codex_runtime_metadata(
         output_path=output,
         workspace_path=workspace,
@@ -666,6 +637,8 @@ def agent_claude_runtime_cmd(
         None, "--transcript", exists=True, help="Session transcript to read the actual model from (default: newest for workspace)."
     ),
 ) -> None:
+    from aesdk.agent.runtime_metadata import write_claude_runtime_metadata
+
     result = write_claude_runtime_metadata(
         transcript_path=transcript,
         output_path=output,
@@ -696,6 +669,8 @@ def agent_copilot_runtime_cmd(
     sandbox_mode: str | None = typer.Option(None, help="Override sandbox mode when known."),
     timezone: str | None = typer.Option(None, help="IANA timezone for timestamps (default: system local time)."),
 ) -> None:
+    from aesdk.agent.runtime_metadata import write_copilot_runtime_metadata
+
     result = write_copilot_runtime_metadata(
         output_path=output,
         workspace_path=workspace,
@@ -718,8 +693,21 @@ def agent_doctor_cmd(
 ) -> None:
     """Report installation, PATH, and runtime readiness for research agents."""
 
+    from aesdk.agent.setup import _resolve_executable, directory_writable
+    from aesdk.sandbox.runner import (
+        _R_EXECUTABLE_CANDIDATES,
+        _R_EXECUTABLE_ENV,
+        _STATA_EXECUTABLE_CANDIDATES,
+        _STATA_EXECUTABLE_ENV,
+    )
+
+    try:
+        installed = version("aesdk")
+    except PackageNotFoundError:
+        installed = None
     checks: dict[str, Any] = {
-        "aesdk_version": _package_version(),
+        "aesdk_version": __version__,
+        "installed_version": installed,
         "python_executable": sys.executable,
         "python_version": platform.python_version(),
         "platform": platform.platform(),
@@ -728,29 +716,33 @@ def agent_doctor_cmd(
         "python_m_aesdk": False,
         "stata_executable": _resolve_executable(os.getenv(_STATA_EXECUTABLE_ENV), _STATA_EXECUTABLE_CANDIDATES),
         "rscript_executable": _resolve_executable(os.getenv(_R_EXECUTABLE_ENV), _R_EXECUTABLE_CANDIDATES),
-        "cwd_writable": False,
+        "cwd_writable": directory_writable(Path.cwd()),
         "method_registry_ok": False,
         "recommendations": [],
     }
-    probe = subprocess.run(
-        [sys.executable, "-m", "aesdk", "methods", "list"],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    checks["python_m_aesdk"] = probe.returncode == 0
+    if installed and installed != __version__:
+        checks["recommendations"].append(
+            f"Loaded AESDK {__version__} but installed package metadata reports {installed}. "
+            "Check your virtual environment and PYTHONPATH."
+        )
     try:
-        probe_file = Path.cwd() / ".aesdk_doctor_write_test"
-        probe_file.write_text("ok", encoding="utf-8")
-        probe_file.unlink(missing_ok=True)
-        checks["cwd_writable"] = True
-    except OSError:
-        checks["cwd_writable"] = False
+        probe = subprocess.run(
+            [sys.executable, "-m", "aesdk", "methods", "list"],
+            check=False,
+            capture_output=True,
+            timeout=20,
+        )
+        checks["python_m_aesdk"] = probe.returncode == 0
+    except subprocess.TimeoutExpired:
+        checks["recommendations"].append("The AESDK startup check timed out after 20 seconds.")
+    except OSError as exc:
+        checks["recommendations"].append(f"Could not start the Python interpreter ({exc}).")
     try:
         checks["method_registry_ok"] = bool(list_method_ids())
     except Exception:
         checks["method_registry_ok"] = False
+    if not checks["method_registry_ok"]:
+        checks["recommendations"].append("The method registry did not load. Check the AESDK installation.")
     if checks["aesdk_console_script"] is None:
         checks["recommendations"].append("The aesdk console command is not on PATH; use python -m aesdk or reinstall with pip.")
     if not checks["python_m_aesdk"]:
@@ -802,6 +794,9 @@ def agent_run_cmd(
         help="Execution timeout for Python, Stata, or R code. Useful for longer Stata/R jobs.",
     ),
 ) -> None:
+    from aesdk.agent.run import run_analysis
+    from aesdk.sandbox.runner import infer_language_from_path, normalize_language
+
     result = run_analysis(
         method=method,
         pap_path=pap,
@@ -973,6 +968,8 @@ def sources_software_cmd(
 def rules_list_cmd(
     output_format: str = typer.Option("json", "--format", help="Output format: json|yaml|text"),
 ) -> None:
+    from aesdk.protocol.validator import RuleRegistry
+
     rules = RuleRegistry().all_rules
     if output_format.lower() == "yaml":
         typer.echo(yaml.safe_dump({"rules": rules}, sort_keys=False))
@@ -1023,6 +1020,8 @@ def setup_cmd(
     project, and explains what to do next. It never installs packages or changes
     system settings on its own.
     """
+
+    from aesdk.agent.setup import run_setup
 
     result = run_setup(
         output_dir=output_dir,
@@ -1246,6 +1245,8 @@ def init_cmd(
     attestation_endpoint: str | None = typer.Option(None, help="Optional remote attestation endpoint."),
     attestation_token: str | None = typer.Option(None, help="Optional bearer token for attestation endpoint."),
 ) -> None:
+    from aesdk.core.project import Project
+
     project = Project.create(
         pap_path=pap,
         proposal_path=proposal,
@@ -1267,6 +1268,9 @@ def validate_cmd(
     rules_dir: Path | None = typer.Option(None),
     conformance: str = typer.Option("basic", help="Conformance level: basic|strict|regulated"),
 ) -> None:
+    from aesdk.governance.policy import ConformanceLevel
+    from aesdk.protocol.validator import RuleRegistry, Validator
+
     pap_dict = _load_json(pap) if pap.suffix.lower() == ".json" else None
     if pap_dict is None:
         from aesdk.governance.pap import validate_pap_file
@@ -1313,6 +1317,10 @@ def execute_cmd(
         help="Execution timeout for Python, Stata, or R code.",
     ),
 ) -> None:
+    from aesdk.config import config
+    from aesdk.core.project import Project
+    from aesdk.sandbox.runner import SandboxRunner, infer_language_from_path, normalize_language
+
     project = Project.create(
         pap_path=pap,
         blob_path=blob,
@@ -1350,6 +1358,9 @@ def reproduce_cmd(
     replay: bool = typer.Option(False, help="Replay execute events using sandbox."),
     fail_on_replay_mismatch: bool = typer.Option(True, help="Exit non-zero when replay mismatches are found."),
 ) -> None:
+    from aesdk.trace import replay_execute_events
+    from aesdk.trace.blob import ReplicationBlob
+
     loaded = ReplicationBlob.load(blob)
     valid, errors = loaded.verify_integrity()
     typer.echo(f"integrity={'ok' if valid else 'failed'}")
@@ -1387,6 +1398,8 @@ def audit_sign_cmd(
     kms_endpoint: str | None = typer.Option(None, help="KMS HTTP endpoint (required for kms-http mode)."),
     kms_token: str | None = typer.Option(None, help="Bearer token for KMS endpoint."),
 ) -> None:
+    from aesdk.trace.blob import sign_blob
+
     sig_path = sign_blob(
         blob,
         mode=mode,
@@ -1406,6 +1419,8 @@ def audit_verify_signature_cmd(
     kms_endpoint: str | None = typer.Option(None, help="KMS endpoint override for kms-http signatures."),
     kms_token: str | None = typer.Option(None, help="Bearer token for KMS endpoint."),
 ) -> None:
+    from aesdk.trace.blob import verify_blob_signature
+
     ok, message = verify_blob_signature(
         blob,
         signature,
@@ -1422,6 +1437,8 @@ def audit_verify_signature_cmd(
 def cite_verify_cmd(
     text: str = typer.Option("-", help="Path to text file or '-' for stdin."),
 ) -> None:
+    from aesdk.governance.checks.citation_validator import verify_text
+
     if text == "-":
         content = sys.stdin.read()
     else:

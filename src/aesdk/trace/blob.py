@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -186,18 +187,7 @@ class ReplicationBlob:
         return blob
 
     def verify_integrity(self) -> tuple[bool, list[str]]:
-        errors: list[str] = []
-        previous_hash = ""
-        for index, event in enumerate(self._events):
-            if event.previous_hash != previous_hash:
-                errors.append(
-                    f"Event {index} previous_hash mismatch: expected '{previous_hash}' got '{event.previous_hash}'"
-                )
-            computed = _event_hash(event.to_dict(include_hash=False))
-            if computed != event.hash:
-                errors.append(f"Event {index} hash mismatch: expected '{event.hash}' got '{computed}'")
-            previous_hash = event.hash
-        return (len(errors) == 0, errors)
+        return verify_event_chain(self._events)
 
     @staticmethod
     def _hash_file(path: str) -> str:
@@ -205,6 +195,22 @@ class ReplicationBlob:
         if not target.exists():
             return "missing"
         return "sha256:" + hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+def verify_event_chain(events: Iterable[BlobEvent]) -> tuple[bool, list[str]]:
+    """Check event contents and ordering without opening any project files."""
+    errors: list[str] = []
+    previous_hash = ""
+    for index, event in enumerate(events):
+        if event.previous_hash != previous_hash:
+            errors.append(
+                f"Event {index} previous_hash mismatch: expected '{previous_hash}' got '{event.previous_hash}'"
+            )
+        computed = _event_hash(event.to_dict(include_hash=False))
+        if computed != event.hash:
+            errors.append(f"Event {index} hash mismatch: expected '{event.hash}' got '{computed}'")
+        previous_hash = event.hash
+    return (len(errors) == 0, errors)
 
 
 def _event_hash(payload: dict[str, Any]) -> str:

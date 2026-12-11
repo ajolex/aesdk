@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 
 import pandas as pd
 import yaml
@@ -1262,3 +1264,15 @@ def test_template_cli_resource_available() -> None:
     assert "analysis.do" in agents_text
     assert "experimental_rct" in claude_text
     assert "Stata" in claude_text
+
+
+def test_api_functions_remain_callable_after_loading_related_modules():
+    # A fresh interpreter avoids cached attributes from earlier tests.
+    code = """
+import aesdk as ae
+assert callable(ae.run_analysis)
+assert ae.PrepareResult
+assert callable(ae.preflight)
+assert callable(ae.prepare)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)

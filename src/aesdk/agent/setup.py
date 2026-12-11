@@ -17,11 +17,13 @@ import os
 import platform
 import shutil
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+from aesdk._version import __version__
 from aesdk.knowledge.catalog import list_method_ids
 from aesdk.sandbox.runner import (
     _R_EXECUTABLE_CANDIDATES,
@@ -140,13 +142,14 @@ def _resolve_executable(configured: str | None, candidates: tuple[str, ...]) -> 
     return None
 
 
-def _package_version() -> str | None:
+def directory_writable(directory: Path) -> bool:
+    """Test creation and cleanup without touching any existing project file."""
     try:
-        from aesdk._version import __version__
-
-        return __version__
-    except Exception:  # pragma: no cover - version module always present
-        return None
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".aesdk-") as probe:
+            probe.write(b"ok")
+        return True
+    except OSError:
+        return False
 
 
 def run_setup(
@@ -170,7 +173,7 @@ def run_setup(
     """
 
     result = SetupResult()
-    result.aesdk_version = _package_version()
+    result.aesdk_version = __version__
     result.python_version = platform.python_version()
     result.python_executable = sys.executable
 
@@ -178,10 +181,7 @@ def run_setup(
     result.working_directory = str(out.resolve())
     try:
         out.mkdir(parents=True, exist_ok=True)
-        probe = out / ".aesdk_setup_write_test"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink(missing_ok=True)
-        result.working_directory_writable = True
+        result.working_directory_writable = directory_writable(out)
     except OSError:
         result.working_directory_writable = False
 

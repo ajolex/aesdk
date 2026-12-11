@@ -724,3 +724,39 @@ def test_agent_ai_passport_blocks_incomplete_evidence(valid_pap_dict, tmp_path) 
     assert "status=block" in result.output
     assert "ARTIFACT_NOT_HASHED" in result.output
     assert output_path.exists()
+
+
+def test_doctor_handles_timeout_and_preserves_existing_files(tmp_path, monkeypatch):
+    from aesdk._version import __version__
+    from aesdk.agent.setup import run_setup
+
+    monkeypatch.chdir(tmp_path)
+    files = [tmp_path / f".aesdk_{name}_write_test" for name in ("setup", "doctor")]
+    for path in files:
+        path.write_text("keep")
+    assert run_setup(write_templates="none").working_directory_writable
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired("aesdk", 20)
+
+    monkeypatch.setattr("aesdk.cli.main.version", lambda name: "0.0.0")
+    monkeypatch.setattr("aesdk.cli.main.subprocess.run", timeout)
+    result = CliRunner().invoke(app, ["agent", "doctor", "--format", "json"])
+    assert result.exit_code == 0, result.exception
+    checks = json.loads(result.output)
+    assert checks["aesdk_version"] == __version__
+    assert checks["installed_version"] == "0.0.0"
+    assert checks["cwd_writable"] and not checks["python_m_aesdk"]
+    assert "timed out" in result.output
+    assert all(path.read_text() == "keep" for path in files)
+    assert set(tmp_path.iterdir()) == set(files)
+
+
+def test_method_listing_skips_analysis_dependencies():
+    code = (
+        "import sys; from typer.testing import CliRunner; from aesdk.cli.main import app; "
+        "result = CliRunner().invoke(app, ['methods', 'list']); "
+        "assert result.exit_code == 0, result.exception; "
+        "assert not {'pandas', 'statsmodels'}.intersection(sys.modules)"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
