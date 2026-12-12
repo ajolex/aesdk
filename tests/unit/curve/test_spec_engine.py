@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from aesdk.curve.runner import CurveRunner
 from aesdk.curve.spec_engine import SpecEngine, SpecResult
@@ -16,8 +17,9 @@ def test_spec_engine_did_estimates_real_model() -> None:
             "state": ["a", "a", "b", "b", "c", "c", "d", "d"],
             "year": [0, 1, 0, 1, 0, 1, 0, 1],
             "policy": [0, 1, 0, 1, 0, 0, 0, 0],
-            "cov1": [1, 2, 1, 2, 1, 2, 1, 2],
-            "outcome": [10, 14, 11, 15, 10, 11, 11, 12],
+            # Within each policy group, one state's covariate rises and the other's falls.
+            "cov1": [1, 2, 2, 1, 1, 2, 2, 1],
+            "outcome": [10, 16, 11, 13, 10, 11, 11, 12],
         }
     )
     engine = SpecEngine(df)
@@ -32,7 +34,8 @@ def test_spec_engine_did_estimates_real_model() -> None:
 
     assert isinstance(result, SpecResult)
     assert result.estimator_name == "Difference-in-Differences (OLS)"
-    assert "policy" in result.coefficients
+    assert result.coefficients["policy"] == pytest.approx(3.0)
+    assert result.coefficients["cov1"] == pytest.approx(1.0)
     assert result.n_observations == 8
     assert "C(state)" in result.diagnostics["formula"]
 
@@ -40,10 +43,11 @@ def test_spec_engine_did_estimates_real_model() -> None:
 def test_spec_engine_panel_fixed_effects_estimates_real_model() -> None:
     df = pd.DataFrame(
         {
-            "outcome": [1, 2, 3, 4, 2, 3, 4, 5],
-            "cov1": [0, 1, 2, 3, 0, 1, 2, 3],
-            "entity": [1, 1, 1, 1, 2, 2, 2, 2],
-            "time": [1, 2, 3, 4, 1, 2, 3, 4],
+            # Opposite changes across entities keep cov1 distinct from the time effects.
+            "outcome": [16, 11, 16, 11, 14, 17, 16, 19, 15, 20, 19, 24],
+            "cov1": [2, 0, 2, 0, 1, 3, 1, 3, 3, 3, 3, 3],
+            "entity": [1] * 4 + [2] * 4 + [3] * 4,
+            "time": [1, 2, 3, 4] * 3,
         }
     )
     engine = SpecEngine(df)
@@ -51,7 +55,7 @@ def test_spec_engine_panel_fixed_effects_estimates_real_model() -> None:
 
     assert isinstance(result, SpecResult)
     assert result.estimator_name == "Panel Fixed Effects"
-    assert "cov1" in result.coefficients
+    assert result.coefficients["cov1"] == pytest.approx(2.0)
     assert result.diagnostics["entity_effects"] is True
 
 
@@ -71,13 +75,21 @@ def test_curve_runner_uses_registered_custom_estimator(tmp_path) -> None:
 
 
 def test_curve_runner_builtin_did(tmp_path) -> None:
-    df = pd.DataFrame({"outcome": [1, 2, 2, 4], "treatment": [0, 1, 0, 1], "time": [0, 1, 0, 1]})
+    # Two treated and two untreated units share the same baseline mean.
+    df = pd.DataFrame(
+        {
+            "outcome": [1, 4, 2, 5, 1, 2, 2, 3],
+            "treatment": [0, 1, 0, 1, 0, 0, 0, 0],
+            "time": [0, 1] * 4,
+        }
+    )
     csv_path = tmp_path / "data.csv"
     df.to_csv(csv_path, index=False)
 
     runner = CurveRunner(csv_path)
     result = runner.execute_spec("did", {"outcome": "outcome", "treatment": "treatment", "time": "time"})
-    assert result.n_observations == 4
+    assert result.n_observations == 8
+    assert result.coefficients["treatment"] == pytest.approx(2.0)
 
 
 def test_summarize_result() -> None:
