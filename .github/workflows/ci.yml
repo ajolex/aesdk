@@ -17,8 +17,8 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -63,8 +63,8 @@ jobs:
     name: MCP SDK 1.x compatibility
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -79,8 +79,8 @@ jobs:
     name: build package
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -97,7 +97,7 @@ jobs:
           /tmp/aesdk-wheel-smoke/bin/python -c "import aesdk as ae; print(ae.agent_context('did').method_id)"
           /tmp/aesdk-wheel-smoke/bin/python -m aesdk chat-guide --target claude > /dev/null
           /tmp/aesdk-wheel-smoke/bin/python -m aesdk skills show did > /dev/null
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Validate MCP Bundle manifest
@@ -105,7 +105,7 @@ jobs:
           /tmp/aesdk-wheel-smoke/bin/python -m aesdk mcpb --output /tmp/aesdk.mcpb
           mkdir /tmp/mcpb && cd /tmp/mcpb && unzip -q /tmp/aesdk.mcpb
           npx -y @anthropic-ai/mcpb validate manifest.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/*
