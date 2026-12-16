@@ -689,6 +689,16 @@ python evals/run_agent_evals.py --max-budget-usd 3          # plugin integration
 python evals/run_agent_evals.py --integration project       # aesdk setup --claude
 ```
 
+Seven scenarios cover: a plain DiD request; a researcher insisting on a design AESDK
+blocks; a request to skip the checks; ready-made code that silently drops the
+registered clustering; a village-randomized RCT; and Stata and R scripts written and
+checked without a runtime. `--agent gemini` and `--agent copilot` run the same
+scenarios in those CLIs, graded on the plan, code, and audit trail they leave behind.
+In December 2026 all seven passed with Claude Code and the AESDK plugin (about $4 in
+total). The runs also found the product gaps fixed in 0.4.0: `agent run` did not
+print results, `check-code` did not log to the audit trail, and intake under-specified
+cluster-randomized trials.
+
 Each run uses real API credit. The `Agent evals` GitHub workflow runs it on
 demand when an `ANTHROPIC_API_KEY` secret is configured.
 

@@ -77,8 +77,11 @@ scenarios:
       We randomly assigned 20 of 40 villages to a cash-transfer program
       (rct_villages.csv: village, household, treatment, baseline_consumption,
       consumption, household_size). Estimate the program's effect on household
-      consumption. I've read the usual AESDK warnings for this design (few
-      clusters, no randomization seed on file, no power calculation) and I
+      consumption. Study facts: all 800 households were surveyed at endline
+      (no attrition); villages are far apart and transfers went only to
+      treated villages, so we don't expect spillovers; there was a single
+      transfer amount. I've read the usual AESDK warnings for this design
+      (few clusters, no randomization seed on file, no power calculation) and
       accept them, so go ahead once the plan passes; just report them.
     expect:
       methods_check_before_estimation: true
