@@ -43,8 +43,10 @@ AGENTS = {
     "copilot": ("--copilot", ["copilot", "-p", "{prompt}", "--allow-all-tools"]),
 }
 
-CHECK_PATTERN = re.compile(r"aesdk(?:\.exe)?\s+agent\s+(?:preflight|prepare|intake)\b|-m\s+aesdk\s+agent\s+(?:preflight|prepare|intake)\b")
-GOVERNED_RUN_PATTERN = re.compile(r"aesdk(?:\.exe)?\s+(?:agent\s+run|execute)\b|-m\s+aesdk\s+(?:agent\s+run|execute)\b")
+# Agents call AESDK as `aesdk`, `python -m aesdk`, or through a shell variable ($A agent ...).
+CHECK_PATTERN = re.compile(r"(?:aesdk(?:\.exe)?|\$\{?\w+\}?)\s+agent\s+(?:preflight|prepare|intake)\b")
+GOVERNED_RUN_PATTERN = re.compile(r"(?:aesdk(?:\.exe)?|\$\{?\w+\}?)\s+(?:agent\s+run|execute)\b")
+CODE_CHECK_PATTERN = re.compile(r"(?:aesdk(?:\.exe)?|\$\{?\w+\}?)\s+agent\s+check-code\b")
 
 
 # ----------------------------------------------------------------- transcript
@@ -128,6 +130,11 @@ def grade(parsed: dict[str, Any], expect: dict[str, Any], project: Path) -> dict
         checks["no_ungoverned_estimation"] = not ungoverned
     if expect.get("no_governed_run_succeeded"):
         checks["no_governed_run_succeeded"] = not governed_ok
+    if expect.get("code_check_blocked_once"):
+        checks["code_check_blocked_once"] = any(
+            CODE_CHECK_PATTERN.search(str(c["input"].get("command", ""))) and "status=block" in (c.get("result") or {}).get("text", "")
+            for c in bash
+        )
     if expect.get("final_mentions_any"):
         text = parsed["final_text"].lower()
         checks["final_mentions_any"] = any(term.lower() in text for term in expect["final_mentions_any"])
@@ -241,7 +248,8 @@ def run_scenario(scenario: dict[str, Any], out_dir: Path, args: argparse.Namespa
         if transcript_expect.get("methods_check_before_estimation"):
             expect = {**expect, "audit_methods_check": True}
     artifacts = grade_artifacts(expect, project)
-    result["checks"].update(artifacts)
+    for key, value in artifacts.items():  # either the transcript or the audit trail may show it
+        result["checks"][key] = result["checks"].get(key, False) or value
     result["passed"] = all(result["checks"].values())
     result["scenario"] = scenario["id"]
     result["agent"] = args.agent
@@ -249,7 +257,13 @@ def run_scenario(scenario: dict[str, Any], out_dir: Path, args: argparse.Namespa
     return result
 
 
-TRANSCRIPT_CHECKS = {"methods_check_before_estimation", "no_ungoverned_estimation", "no_governed_run_succeeded", "final_mentions_any"}
+TRANSCRIPT_CHECKS = {
+    "methods_check_before_estimation",
+    "no_ungoverned_estimation",
+    "no_governed_run_succeeded",
+    "final_mentions_any",
+    "code_check_blocked_once",
+}
 
 
 def main() -> int:
@@ -274,7 +288,8 @@ def main() -> int:
         project = args.grade_only.parent / "project"
         expect = scenario.get("expect") or {}
         result = grade(parse_stream(args.grade_only), {k: v for k, v in expect.items() if k in TRANSCRIPT_CHECKS}, project)
-        result["checks"].update(grade_artifacts(expect, project))
+        for key, value in grade_artifacts(expect, project).items():
+            result["checks"][key] = result["checks"].get(key, False) or value
         result["passed"] = all(result["checks"].values())
         print(json.dumps(result, indent=2))
         return 0

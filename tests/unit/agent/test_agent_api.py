@@ -1276,3 +1276,24 @@ assert callable(ae.preflight)
 assert callable(ae.prepare)
 """
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_intake_cluster_rct_infers_cluster_level_and_columns(tmp_path) -> None:
+    data = tmp_path / "rct.csv"
+    data.write_text(
+        "village,household,treatment,baseline_consumption,consumption,household_size\nV1,V1-1,1,10,12,3\nV2,V2-1,0,11,10,4\n",
+        encoding="utf-8",
+    )
+    result = ae.intake_prompt(
+        prompt="We randomly assigned 20 of 40 villages to a cash-transfer program. Estimate the program's effect on household consumption.",
+        method="experimental_rct",
+        data_path=data,
+        output_dir=tmp_path,
+    )
+    pap = yaml.safe_load(result.pap_path.read_text(encoding="utf-8"))
+    proposal = json.loads(result.proposal_path.read_text(encoding="utf-8"))
+    assert pap["identification"]["outcome_variable"] == "consumption"
+    assert pap["identification"]["clustering"] == "village" and pap["identification"]["standard_errors"] == "cluster"
+    assert pap["rct_block"]["randomization_unit"] == "village" and pap["rct_block"]["cluster_randomized"] is True
+    assert pap["data"]["unit"] == "household"
+    assert proposal["outcome_variable"] == "consumption" and proposal["clustering"] == "village"

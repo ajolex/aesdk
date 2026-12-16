@@ -199,3 +199,29 @@ def test_check_code_cli(tmp_path: Path) -> None:
          "--code-file", str(EXAMPLE / "exec_code.py"), "--format", "json"],
     )
     assert good.exit_code == 0 and json.loads(good.output)["code"]["status"] == "pass"
+
+
+def test_check_code_logs_to_audit_trail(tmp_path: Path) -> None:
+    pap_path, proposal_path = _example_project(tmp_path)
+    ae.prepare(pap_path=pap_path, proposal=proposal_path, blob_path=tmp_path / ".aesdk.json")
+    bad = tmp_path / "analysis.do"
+    bad.write_text("reghdfe employment_rate policy_active, absorb(state year) vce(robust)\n", encoding="utf-8")
+    report = ae.check_code(pap_path=pap_path, proposal=proposal_path, code_path=bad)
+    assert report["logged_to"].endswith(".aesdk.json")
+    events = json.loads((tmp_path / ".aesdk.json").read_text())["events"]
+    assert events[-1]["event_type"] == "code_conformance" and events[-1]["payload"]["status"] == "block"
+    from aesdk.trace.blob import ReplicationBlob
+
+    assert ReplicationBlob.load(tmp_path / ".aesdk.json").verify_integrity()[0]
+
+
+def test_agent_run_cli_prints_analysis_output(tmp_path: Path) -> None:
+    pap_path, proposal_path = _example_project(tmp_path)
+    code = tmp_path / "analysis.py"
+    code.write_text("print('RESULT 42')\n", encoding="utf-8")
+    result = runner.invoke(
+        app,
+        ["agent", "run", "--method", "did", "--pap", str(pap_path), "--proposal", str(proposal_path),
+         "--code-file", str(code), "--blob", str(tmp_path / ".aesdk.json")],
+    )
+    assert "--- analysis output ---" in result.output and "RESULT 42" in result.output

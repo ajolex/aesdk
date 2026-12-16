@@ -817,6 +817,10 @@ def agent_run_cmd(
         code_check_override=code_check_override,
     )
     typer.echo(f"status={result.status} blocked={result.blocked} blob={result.blob_path}")
+    if result.sandbox is not None and result.sandbox.status != "block" and (result.sandbox.stdout or "").strip():
+        typer.echo("--- analysis output ---")
+        typer.echo(result.sandbox.stdout.rstrip())
+        typer.echo("--- end of analysis output ---")
     if result.code_check is not None and result.code_check.findings:
         typer.echo(result.code_check.explain())
         if result.code_check_overridden:
@@ -848,13 +852,18 @@ def agent_check_code_cmd(
     output: Path | None = typer.Option(
         None, "--output", exists=True, help="Optional printed output or Stata log to verify reported inference."
     ),
+    blob: Path | None = typer.Option(
+        None, "--blob", help="Audit record to log the check in (default: .aesdk.json next to the PAP, if present)."
+    ),
     output_format: str = typer.Option("text", "--format", help="text|json"),
 ) -> None:
     """Check that analysis code implements the plan (outcome, treatment, fixed effects, standard errors)."""
 
     from aesdk.agent.conformance import check_code
 
-    report = check_code(pap_path=pap, code_path=code_file, proposal=proposal, language=language, output_path=output)
+    report = check_code(
+        pap_path=pap, code_path=code_file, proposal=proposal, language=language, output_path=output, blob_path=blob
+    )
     if output_format.lower() == "json":
         typer.echo(json.dumps(report, indent=2))
     else:

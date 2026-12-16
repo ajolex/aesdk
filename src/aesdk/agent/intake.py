@@ -126,6 +126,9 @@ def _intake_from_text(
         design_origin=active_design_origin,
     )
     task_prescribed_estimator = _infer_task_prescribed_estimator(text)
+    _fill_from_text_and_data(pap=pap, text=text, data_path=data_path, outcome=outcome, treatment=treatment)
+    if inferred_method == "experimental_rct" or active_design_origin == "experimental_rct":
+        _strengthen_rct_scaffold(pap=pap, text=text, data_path=data_path)
     if inferred_method == "did":
         _strengthen_did_scaffold(
             pap=pap,
@@ -140,8 +143,8 @@ def _intake_from_text(
         "estimator": task_prescribed_estimator or pap["identification"]["strategy"],
         "standard_errors": pap["identification"].get("standard_errors"),
         "clustering": pap["identification"].get("clustering"),
-        "outcome_variable": outcome,
-        "treatment_variable": treatment,
+        "outcome_variable": pap["identification"].get("outcome_variable", outcome),
+        "treatment_variable": pap["identification"].get("treatment_variable", treatment),
         "design_origin": active_design_origin,
         "citation_report": {
             "hallucinated_count": 0,
@@ -349,6 +352,97 @@ def _strengthen_did_scaffold(
         did["task_required_estimator_justification"] = (
             "The task appears to prescribe the estimator; this does not waive diagnostics or researcher review."
         )
+
+
+_GROUP_UNITS = ["gvh", "village", "school", "clinic", "classroom", "firm", "branch", "market", "community", "district", "county", "state"]
+
+
+def _data_columns(data_path: str | Path | None) -> list[str]:
+    if not data_path:
+        return []
+    path = Path(data_path)
+    if not path.is_file():
+        return []
+    try:
+        import pandas as pd
+
+        if path.suffix.lower() in {".csv", ".txt"}:
+            return [str(c) for c in pd.read_csv(path, nrows=5).columns]
+        if path.suffix.lower() == ".dta":
+            return [str(c) for c in pd.read_stata(path, iterator=True).variable_labels().keys()]
+        if path.suffix.lower() == ".parquet":
+            return [str(c) for c in pd.read_parquet(path).columns]
+    except Exception:
+        return []
+    return []
+
+
+def _mentioned(text: str, column: str) -> int:
+    """Position where a column (or its words) is mentioned in the text, or -1."""
+
+    haystack = text.lower()
+    for form in (column.lower(), column.lower().replace("_", " ")):
+        match = re.search(rf"(?<![a-z0-9_]){re.escape(form)}(?![a-z0-9_])", haystack)
+        if match:
+            return match.start()
+    return -1
+
+
+def _fill_from_text_and_data(
+    *, pap: dict[str, Any], text: str, data_path: str | Path | None, outcome: str, treatment: str
+) -> None:
+    """Replace placeholder outcome/treatment names with dataset columns the request mentions."""
+
+    columns = _data_columns(data_path)
+    if not columns:
+        return
+    ident = pap.setdefault("identification", {})
+    lowered = {c.lower(): c for c in columns}
+    if treatment == "treatment" and "treatment" not in lowered:
+        for name in ("treated", "treat", "assigned", "assignment", "policy_active", "program", "d"):
+            if name in lowered:
+                ident["treatment_variable"] = lowered[name]
+                if isinstance(pap.get("rct_block"), dict):
+                    pap["rct_block"]["assignment_variable"] = lowered[name]
+                    pap["rct_block"]["treatment_arms"] = [lowered[name]]
+                break
+    if outcome == "outcome" and "outcome" not in lowered:
+        anchor = re.search(r"\b(?:effect|effects|impact|impacts)\s+(?:of\s+.+?\s+)?on\b", text.lower())
+        start = anchor.end() if anchor else 0
+        skip = {str(ident.get("treatment_variable", "")).lower(), *(u for u in _GROUP_UNITS), "household", "id", "year"}
+        best = None
+        for column in columns:
+            if column.lower() in skip or column.lower().startswith("baseline"):
+                continue
+            pos = _mentioned(text[start:], column)
+            if pos >= 0 and (best is None or pos < best[0]):
+                best = (pos, column)
+        if best:
+            ident["outcome_variable"] = best[1]
+
+
+def _strengthen_rct_scaffold(*, pap: dict[str, Any], text: str, data_path: str | Path | None) -> None:
+    """Cluster-randomized designs: cluster inference at the randomization unit."""
+
+    columns = {c.lower(): c for c in _data_columns(data_path)}
+    haystack = text.lower()
+    unit = None
+    for candidate in _GROUP_UNITS:
+        if re.search(rf"\b{candidate}(?:s|es)?\b", haystack) and (not columns or candidate in columns):
+            unit = columns.get(candidate, candidate)
+            break
+    if unit is None:
+        return
+    rct = pap.setdefault("rct_block", {})
+    rct["randomization_unit"] = unit
+    rct["cluster_randomized"] = True
+    ident = pap.setdefault("identification", {})
+    ident["standard_errors"] = "cluster"
+    ident["clustering"] = unit
+    data = pap.setdefault("data", {})
+    if data.get("unit") in (None, "", "unit") and columns:
+        observation = next((columns[c] for c in ("household", "hhid", "individual", "id", "pid") if c in columns), unit)
+        data["unit"] = observation
 
 
 def _infer_randomization_unit(text: str, unit: str | None) -> str:

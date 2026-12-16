@@ -903,8 +903,14 @@ def check_code(
     proposal: dict[str, Any] | str | Path | None = None,
     language: str | None = None,
     output_path: str | Path | None = None,
+    blob_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """File-based entry point: check code (and optionally a log/output file) against the plan."""
+    """File-based entry point: check code (and optionally a log/output file) against the plan.
+
+    The result is also logged in the project's ``.aesdk.json`` (``blob_path``, or
+    the one next to the PAP when it exists), so the audit trail shows mismatches
+    that were caught and fixed before the governed run.
+    """
 
     import json
 
@@ -925,4 +931,15 @@ def check_code(
         report["output"] = verify_outputs(
             Path(output_path).read_text(encoding="utf-8", errors="replace"), pap, proposal_dict
         )
+    blob = Path(blob_path) if blob_path else Path(pap_path).parent / ".aesdk.json"
+    if blob.exists():
+        try:
+            from aesdk.trace.blob import ReplicationBlob
+
+            record = ReplicationBlob.load(blob)
+            record.record("code_conformance", {**result.to_dict(), "code_path": str(code_path), "source": "check-code"})
+            record.save(blob)
+            report["logged_to"] = str(blob)
+        except Exception as exc:  # never fail the check because the audit file is unreadable
+            report["log_error"] = f"Could not log the check in {blob}: {exc}"
     return report
