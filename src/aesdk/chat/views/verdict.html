@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>AESDK methods check</title>
+<style>
+  :root {
+    --bg: var(--color-background-primary, light-dark(#ffffff, #171717));
+    --fg: var(--color-text-primary, light-dark(#171717, #fafafa));
+    --muted: light-dark(#5f6368, #a0a4a8);
+    --line: light-dark(#e5e7eb, #333333);
+    --pass: light-dark(#1a7f37, #4ac26b);
+    --warn: light-dark(#9a6700, #d4a72c);
+    --block: light-dark(#cf222e, #ff7b72);
+    color-scheme: light dark;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
+         font: 14px/1.5 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); }
+  .head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+  .pill { font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; text-transform: uppercase; font-size: 12px; }
+  .pass { color: var(--pass); } .warn, .warning { color: var(--warn); } .block, .error, .fail { color: var(--block); }
+  .info { color: var(--muted); }
+  h1 { font-size: 15px; margin: 0; }
+  p.lead { margin: 4px 0 12px; color: var(--muted); }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { border-top: 1px solid var(--line); padding: 10px 0; }
+  .sev { font-size: 11px; font-weight: 600; text-transform: uppercase; margin-right: 6px; }
+  .fix { color: var(--muted); margin-top: 2px; }
+  code { font-size: 12px; }
+  .empty { color: var(--muted); }
+</style>
+</head>
+<body>
+<div id="root"><p class="empty">Waiting for the AESDK result...</p></div>
+<script>
+  const root = document.getElementById("root");
+  const LEAD = {
+    pass: "No problems found. AESDK checks documented econometric guardrails; it does not prove the design is right.",
+    warn: "Needs the researcher's attention before the analysis continues.",
+    block: "Hard stop: fix these before writing or running the analysis.",
+  };
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function render(result) {
+    const data = result?.structuredContent || {};
+    const code = data.code || data;  // check_code nests its result under "code"
+    const status = String(code.status || data.status || "pass").toLowerCase();
+    const items = (code.violations || code.findings || []).map((v) => ({
+      severity: String(v.severity || "info").toLowerCase(),
+      id: v.rule_id || v.code || "",
+      message: v.message || "",
+      fix: v.guidance || "",
+    }));
+    const title = data.code ? "Code-vs-plan check" : (data.method_id ? `Methods check: ${data.method_id}` : "AESDK check");
+    root.innerHTML = `
+      <div class="head"><span class="pill ${esc(status)}">${esc(status)}</span><h1>${esc(title)}</h1></div>
+      <p class="lead">${esc(LEAD[status] || "")}</p>
+      ${items.length ? `<ul>${items.map((i) => `
+        <li><span class="sev ${esc(i.severity)}">${esc(i.severity)}</span>${esc(i.message)}
+          ${i.fix ? `<div class="fix">Fix: ${esc(i.fix)}</div>` : ""}
+          ${i.id ? `<div class="fix"><code>${esc(i.id)}</code></div>` : ""}</li>`).join("")}</ul>`
+        : `<p class="empty">No issues to show.</p>`}`;
+  }
+
+  function applyContext(ctx) {
+    if (ctx?.theme) document.documentElement.dataset.theme = ctx.theme;
+    const vars = ctx?.styles?.variables || {};
+    for (const [k, v] of Object.entries(vars)) document.documentElement.style.setProperty(k, v);
+  }
+
+  let nextId = 1;
+  const pending = new Map();
+  window.addEventListener("message", (event) => {
+    const msg = event.data;
+    if (!msg || msg.jsonrpc !== "2.0") return;
+    if (msg.id !== undefined && pending.has(msg.id)) {
+      pending.get(msg.id)(msg.result || {});
+      pending.delete(msg.id);
+    } else if (msg.method === "ui/notifications/tool-result") {
+      render(msg.params);
+    } else if (msg.method === "ui/notifications/host-context-changed") {
+      applyContext(msg.params);
+    }
+  });
+  function request(method, params) {
+    const id = nextId++;
+    window.parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+    return new Promise((resolve) => pending.set(id, resolve));
+  }
+  request("ui/initialize", {
+    appInfo: { name: "aesdk-verdict", version: "1.0.0" },
+    appCapabilities: {},
+    protocolVersion: "2026-01-26",
+  }).then((result) => {
+    applyContext(result.hostContext);
+    window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+  });
+</script>
+</body>
+</html>

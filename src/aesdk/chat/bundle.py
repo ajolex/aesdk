@@ -24,6 +24,8 @@ _TOOLS = [
     ("preflight", "Methods check: pass/warn/block for a plan and proposal, with data-aware checks."),
     ("scan_data", "Cross-check a local dataset against the declared plan."),
     ("check_ols", "Wooldridge ten-item OLS assumption checklist on local data."),
+    ("check_code", "Code-vs-plan check: outcome, treatment, fixed effects, standard errors, clustering."),
+    ("replication_package", "Write the AI Use Statement and AI documentation log for a replication package."),
     ("prepare_record", "Save the plan, proposal, and .aesdk.json audit record in a project folder."),
     ("workflow_report", "Write a supervisor-readable workflow.html report."),
     ("ai_passport", "Write the AI Replicability Passport (ai.lock.json)."),

@@ -44,6 +44,30 @@ READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": T
 WRITES_PROJECT_FILES = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 
 
+VERDICT_VIEW_URI = "ui://aesdk/verdict.html"
+
+
+def _apps_extension():
+    """Return an MCP Apps extension serving the verdict card, or None if unsupported."""
+
+    try:
+        from mcp.server.apps import Apps  # type: ignore
+    except Exception:
+        return None
+    from importlib.resources import files
+
+    apps = Apps()
+    html = files("aesdk.chat").joinpath("views").joinpath("verdict.html").read_text(encoding="utf-8")
+    apps.add_html_resource(
+        VERDICT_VIEW_URI,
+        html,
+        name="aesdk-verdict",
+        title="AESDK verdict",
+        description="Pass/warn/block card for AESDK checks.",
+    )
+    return apps
+
+
 def _require_mcp() -> "tuple[Any, Any, Any]":
     """Return ``(ServerClass, ContextClass, ToolAnnotations)`` for the installed SDK."""
 
@@ -122,6 +146,19 @@ def _models():
         blocked: bool | None = None
         detail: str | None = None
 
+    class CodeCheck(BaseModel):
+        status: str = Field(description="pass, warn, or block")
+        explanation: str
+        findings: list[dict[str, Any]] = Field(default_factory=list)
+        estimations: list[dict[str, Any]] = Field(default_factory=list)
+
+    class PackageReport(BaseModel):
+        status: str
+        ai_output_in_product: bool
+        ai_use_statement: str
+        missing_fields: list[str] = Field(default_factory=list)
+        files_written: list[str] = Field(default_factory=list)
+
     class MissingDesignFacts(BaseModel):
         outcome: str = Field(default="", description="Outcome variable (column name)")
         treatment: str = Field(default="", description="Treatment or exposure variable (column name)")
@@ -138,6 +175,8 @@ def _models():
         "DraftedPlan": DraftedPlan,
         "WrittenFile": WrittenFile,
         "MissingDesignFacts": MissingDesignFacts,
+        "CodeCheck": CodeCheck,
+        "PackageReport": PackageReport,
     }
 
 
@@ -149,13 +188,19 @@ def build_server():
     MethodList, PreflightVerdict, DataScan = m["MethodList"], m["PreflightVerdict"], m["DataScan"]
     OLSChecklist, DraftedPlan, WrittenFile = m["OLSChecklist"], m["DraftedPlan"], m["WrittenFile"]
     MissingDesignFacts = m["MissingDesignFacts"]
+    CodeCheck, PackageReport = m["CodeCheck"], m["PackageReport"]
 
     from aesdk._version import __version__
 
+    apps = _apps_extension()
     try:
-        server = ServerClass("aesdk", instructions=SERVER_INSTRUCTIONS, version=__version__)
-    except TypeError:  # 1.x FastMCP has no version kwarg
+        extra = {"extensions": [apps]} if apps is not None else {}
+        server = ServerClass("aesdk", instructions=SERVER_INSTRUCTIONS, version=__version__, **extra)
+    except TypeError:  # 1.x FastMCP has no version/extensions kwargs
         server = ServerClass("aesdk", instructions=SERVER_INSTRUCTIONS)
+        apps = None
+    # MCP Apps (2.x): show the verdict as an interactive card in clients that support it.
+    view = {"meta": {"ui": {"resourceUri": VERDICT_VIEW_URI}}} if apps is not None else {}
 
     read_only = ToolAnnotations(**READ_ONLY)
     writes = ToolAnnotations(**WRITES_PROJECT_FILES)
@@ -201,7 +246,7 @@ def build_server():
         )
         return DraftedPlan.model_validate(result)
 
-    @server.tool(title="Methods check (preflight)", annotations=read_only)
+    @server.tool(title="Methods check (preflight)", annotations=read_only, **view)
     def preflight(
         method: str,
         pap_yaml: str,
@@ -240,6 +285,20 @@ def build_server():
         return WrittenFile.model_validate(
             tools.prepare_record(method=method, pap_yaml=pap_yaml, proposal_json=proposal_json, project_dir=project_dir)
         )
+
+    @server.tool(title="Code-vs-plan check", annotations=read_only, **view)
+    def check_code(language: str, code: str, pap_yaml: str, proposal_json: str = "") -> CodeCheck:
+        """Check analysis code (python, r, or stata) against the plan: outcome, treatment, fixed
+        effects, standard errors and clustering, and heterogeneity-robust DiD estimators."""
+        return CodeCheck.model_validate(
+            tools.check_code(language=language, code=code, pap_yaml=pap_yaml, proposal_json=proposal_json)
+        )
+
+    @server.tool(title="Replication package documentation", annotations=writes)
+    def replication_package(project_dir: str) -> PackageReport:
+        """Write the README AI Use Statement, ai_documentation/ai_log.md (World Bank AI reproducibility
+        guidelines) and the AI passport for the project in project_dir."""
+        return PackageReport.model_validate(tools.replication_package(project_dir=project_dir))
 
     @server.tool(title="Workflow report", annotations=writes)
     def workflow_report(project_dir: str) -> WrittenFile:
@@ -331,7 +390,7 @@ async def _elicit_missing(ctx: Any, schema: Any, facts: dict[str, str]) -> dict[
     return {key: facts.get(key) or str(data.get(key) or "") for key in facts}
 
 
-def run(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) -> None:
+def run(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000, stateless: bool = False) -> None:
     """Run the AESDK MCP server.
 
     ``stdio`` (default) is for local connectors such as Claude Desktop and
@@ -352,7 +411,8 @@ def run(transport: str = "stdio", host: str = "127.0.0.1", port: int = 8000) -> 
         settings.port = port
         server.run(transport=transport)
     else:  # 2.x takes them as run() keyword arguments
-        server.run(transport=transport, host=host, port=port)
+        extra = {"stateless_http": True} if stateless and transport == "streamable-http" else {}
+        server.run(transport=transport, host=host, port=port, **extra)
 
 
 __all__ = ["READ_ONLY", "SERVER_INSTRUCTIONS", "WRITES_PROJECT_FILES", "build_server", "run"]

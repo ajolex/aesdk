@@ -233,3 +233,30 @@ def ai_passport(*, project_dir: str) -> dict[str, Any]:
         "blocked": result.blocked,
         "detail": "AI Replicability Passport written.",
     }
+
+
+def check_code(*, language: str, code: str, pap_yaml: str, proposal_json: str = "") -> dict[str, Any]:
+    """Check analysis code text against the plan (no files written, nothing executed)."""
+    from aesdk.agent.conformance import check_code_conformance
+
+    pap = yaml.safe_load(pap_yaml) or {}
+    result = check_code_conformance(code, language, pap, _load_proposal(proposal_json))
+    data = result.to_dict()
+    return {
+        "status": data["status"],
+        "explanation": result.explain(),
+        "findings": data["findings"],
+        "estimations": data["estimations"],
+    }
+
+
+def replication_package(*, project_dir: str) -> dict[str, Any]:
+    """Write the replication-package AI documentation for a local project folder."""
+    from aesdk.agent.package import write_replication_package
+
+    root = _project_dir(project_dir)
+    proposal = root / "proposal.json"
+    result = write_replication_package(
+        pap_path=root / "pap.yaml", proposal_path=proposal if proposal.exists() else None, output_dir=root
+    )
+    return result.to_dict()

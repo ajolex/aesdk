@@ -92,6 +92,7 @@ aesdk = [
   "agent/templates/*.md",
   "agent/templates/claude/*/*.md",
   "chat/presets/*.md",
+  "chat/views/*.html",
 ]
 
 [tool.pytest.ini_options]

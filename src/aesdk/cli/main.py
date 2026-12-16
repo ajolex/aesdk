@@ -1174,6 +1174,9 @@ def mcp_cmd(
     ),
     host: str = typer.Option("127.0.0.1", "--host", help="Bind address for streamable-http."),
     port: int = typer.Option(8000, "--port", help="Port for streamable-http."),
+    stateless: bool = typer.Option(
+        False, "--stateless", help="Stateless streamable-http (MCP 2026-07-28) for load-balanced hosting; MCP SDK 2.x."
+    ),
 ) -> None:
     """Run the AESDK MCP server so chat clients (e.g. Claude) can call the checks.
 
@@ -1185,7 +1188,7 @@ def mcp_cmd(
     from aesdk.chat.server import run as run_server
 
     try:
-        run_server(transport=transport, host=host, port=port)
+        run_server(transport=transport, host=host, port=port, stateless=stateless)
     except (RuntimeError, ValueError) as exc:
         typer.echo(str(exc))
         raise typer.Exit(code=1)

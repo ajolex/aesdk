@@ -121,3 +121,35 @@ def test_prepare_record_and_report_write_project_files(tmp_path: Path) -> None:
     record, report = _run(body)
     assert Path(record["path"]).exists() and record["blocked"] is False
     assert Path(report["path"]).name == "workflow.html" and Path(report["path"]).exists()
+
+
+def test_check_code_tool_and_apps_view() -> None:
+    pap_yaml = (EXAMPLE / "pap.yaml").read_text(encoding="utf-8")
+    proposal = (EXAMPLE / "proposal_pass.json").read_text(encoding="utf-8")
+
+    async def body(session):
+        tools = {t["name"]: t for t in _dump(await session.list_tools())["tools"]}
+        result = await session.call_tool(
+            "check_code",
+            {"language": "stata", "code": "reghdfe employment_rate policy_active, absorb(state year) vce(robust)",
+             "pap_yaml": pap_yaml, "proposal_json": proposal},
+        )
+        resources = _dump(await session.list_resources())["resources"]
+        view = None
+        if any(r["uri"] == "ui://aesdk/verdict.html" for r in resources):
+            view = _dump(await session.read_resource("ui://aesdk/verdict.html"))
+        return tools, _structured(result), view
+
+    tools, verdict, view = _run(body)
+    assert {"check_code", "replication_package"} <= set(tools)
+    assert tools["check_code"]["annotations"]["readOnlyHint"] is True
+    assert verdict["status"] == "block" and verdict["findings"][0]["code"] == "CODE-SE-001"
+    try:
+        import mcp.server.apps  # noqa: F401
+    except Exception:
+        return  # MCP SDK 1.x: no Apps extension, tools still work
+    assert tools["preflight"]["_meta"]["ui"]["resourceUri"] == "ui://aesdk/verdict.html"
+    assert view is not None
+    content = view["contents"][0]
+    assert content["mimeType"] == "text/html;profile=mcp-app"
+    assert "ui/initialize" in content["text"] and "ui/notifications/tool-result" in content["text"]
