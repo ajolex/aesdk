@@ -245,6 +245,78 @@ Set `AESDK_HOOK_MODE=warn` to warn instead of deny, or `off` to disable. Set
 data-handling rules as the project, and do not commit it to a public repository
 if prompts mention confidential data.
 
+### Gemini CLI and GitHub Copilot
+
+The same hooks work in Gemini CLI and GitHub Copilot (CLI and cloud agent). AESDK
+reads each agent's hook input and answers in that agent's format:
+
+```bash
+aesdk setup --gemini      # .gemini/settings.json hooks + .agents/skills
+aesdk setup --copilot     # .github/hooks/aesdk.json + .agents/skills
+aesdk hooks install --agent all
+```
+
+Copilot CLI also reads a repository's `.claude/settings.json` and Claude Code
+plugins, so `aesdk setup --claude` covers it too. Gemini CLI reads skills from
+`.agents/skills/`, which `--gemini`, `--copilot`, and `--skills` write.
+
+## Code-Vs-Plan Check
+
+Preflight checks what the plan *declares*. Agents that run and revise their own code
+make fewer visible errors but more silent ones: the code clusters at a different
+level, drops a fixed effect, regresses a different outcome, or quietly replaces the
+estimation library with hand-written matrix algebra. AESDK reads the code and
+compares it with the plan:
+
+```bash
+aesdk agent check-code --pap pap.yaml --proposal proposal.json --code-file analysis.do
+aesdk agent check-code --pap pap.yaml --proposal proposal.json --code-file analysis.R --output results.log
+```
+
+It recognizes common estimation commands in Python (statsmodels, pyfixest,
+linearmodels), R (fixest, `lm`/`glm` with sandwich, estimatr, lfe, plm, did), and Stata
+(`regress`, `areg`, `reghdfe`, `xtreg`, `ivregress`, `ivreg2`, `logit`/`probit`,
+`csdid`, `did_imputation`, and more), and checks each estimation's outcome,
+treatment, fixed effects, standard errors, and cluster variable. It also requires a
+heterogeneity-robust estimator (for example `csdid`, `did::att_gt`, `fixest::sunab`)
+when the plan registers staggered adoption, and reports sample restrictions for
+review. When it finds no estimation command it says so instead of passing silently.
+
+`aesdk agent run` repeats this check before running and blocks code that doesn't
+match the plan. A block can be overridden only with a written justification
+(`--code-check-override "..."`), which is recorded in `.aesdk.json`. After the run,
+AESDK reads the printed results and the Stata log, confirms the reported covariance
+type, cluster variable and number of clusters, and warns when there are too few
+clusters for cluster-robust inference.
+
+## Replication Packages And The AI Use Statement
+
+```bash
+aesdk agent package --pap pap.yaml --proposal proposal.json
+```
+
+This follows the [World Bank AI reproducibility guidelines](https://github.com/worldbank/wb-reproducible-research-repository)
+and the AEA Data Editor README structure:
+
+- **AI only helped write code:** the README gets a one-line disclosure ("Code was
+  developed with the assistance of ..."). The scripts are the auditable output.
+- **An AI output appears in the findings, tables, or exhibits** (classifications,
+  extracted data, summaries, drafted text): AESDK writes
+  `ai_documentation/ai_log.md` with every Section 3 field (tool, model, provider,
+  access method and dates, language, system and user prompts, input data,
+  parameters, processing structure, raw and final outputs, changes, human review),
+  the AI passport (`ai_documentation/ai.lock.json`), and an AI Use Statement in the
+  README, for example: *"The eligibility classification in Table 3 was generated
+  using claude-opus-5-5 (Anthropic, accessed 2026-12-01) via the API. Full
+  documentation ... is in `ai_documentation/ai_log.md`."*
+
+Fields AESDK can't know are marked `MISSING - fill in`. With no README, AESDK writes
+an AEA-style skeleton prefilled from the plan and audit trail (design, data source,
+software, recorded seeds). On re-runs it updates only the AI Use Statement.
+`ResearchLLM` fills the API-side fields (access method, dates, max tokens,
+processing structure, system prompts) automatically. Rule `AI-REP-034` warns when an
+AI output in the product lacks access, final-output, or validation documentation.
+
 ## Use AESDK From Chat (ChatGPT or Claude)
 
 Most researchers start in a chat window (ChatGPT or Claude) rather than a coding
@@ -286,8 +358,11 @@ Then fully quit and reopen Claude Desktop, and in a chat say: *"Use AESDK to che
 my study design before we write any code."* Claude can now call `list_methods`,
 `method_context`, `draft_plan`, `preflight`, `scan_data`, `check_ols`,
 `prepare_record`, `workflow_report`, and `ai_passport`, and explains the
-pass/warn/block result in plain language. Use `aesdk connect-claude --dry-run` to
-preview the change first.
+pass/warn/block result in plain language. `check_code` checks analysis code against
+the plan, and `replication_package` writes the AI Use Statement. In clients that
+support MCP Apps, `preflight` and `check_code` results appear as an interactive
+pass/warn/block card in the chat. Use `aesdk connect-claude --dry-run` to preview the
+change first.
 
 **One-click alternative:** `aesdk mcpb` writes `aesdk.mcpb`, a Claude Desktop
 extension. Double-click it (or drag it into Settings > Extensions) and Claude
@@ -299,7 +374,9 @@ outcome, treatment, unit, or time variable, it asks the researcher directly if t
 client supports MCP elicitation. Method guardrails are also exposed as resources
 (`aesdk://methods/did`), with a `design_review` prompt. The server works with MCP
 Python SDK 1.12+ and 2.x. For an organization-hosted endpoint, run
-`aesdk mcp --transport streamable-http` behind your own authentication.
+`aesdk mcp --transport streamable-http` behind your own authentication; add
+`--stateless` (MCP 2026-07-28 stateless core, SDK 2.x) to run several instances behind
+a load balancer.
 
 <details>
 <summary>Prefer to edit the config yourself?</summary>

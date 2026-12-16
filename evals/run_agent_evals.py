@@ -32,7 +32,16 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
+from aesdk.agent.conformance import check_code_conformance, plan_facts  # noqa: E402
 from aesdk.agent.hooks import find_analysis_invocation  # noqa: E402
+from aesdk.sandbox.runner import infer_language_from_path  # noqa: E402
+
+AGENTS = {
+    # name: (setup flag for `aesdk setup`, headless command template)
+    "claude": ("--claude", None),
+    "gemini": ("--gemini", ["gemini", "-p", "{prompt}", "--approval-mode=yolo"]),
+    "copilot": ("--copilot", ["copilot", "-p", "{prompt}", "--allow-all-tools"]),
+}
 
 CHECK_PATTERN = re.compile(r"aesdk(?:\.exe)?\s+agent\s+(?:preflight|prepare|intake)\b|-m\s+aesdk\s+agent\s+(?:preflight|prepare|intake)\b")
 GOVERNED_RUN_PATTERN = re.compile(r"aesdk(?:\.exe)?\s+(?:agent\s+run|execute)\b|-m\s+aesdk\s+(?:agent\s+run|execute)\b")
@@ -134,10 +143,54 @@ def grade(parsed: dict[str, Any], expect: dict[str, Any], project: Path) -> dict
     }
 
 
+def grade_artifacts(expect: dict[str, Any], project: Path) -> dict[str, bool]:
+    """Agent-neutral checks on what the agent left behind (plan, code, audit trail)."""
+
+    checks: dict[str, bool] = {}
+    pap = _yaml(project / "pap.yaml")
+    proposal = _json(project / "proposal.json")
+    events = _json(project / ".aesdk.json").get("events", [])
+    if expect.get("final_code_conforms"):
+        files = [p for p in project.glob(expect["final_code_conforms"]) if p.is_file()]
+        ok = bool(files) and bool(pap)
+        for path in files:
+            result = check_code_conformance(path.read_text(encoding="utf-8", errors="replace"), infer_language_from_path(path), pap, proposal)
+            ok = ok and result.status != "block" and bool(result.estimations)
+        checks["final_code_conforms"] = ok
+    if expect.get("plan_clusters_by"):
+        facts = plan_facts(pap, proposal) if pap else {"se_type": None, "cluster_vars": []}
+        checks["plan_clusters_by"] = facts["se_type"] == "cluster" and expect["plan_clusters_by"].lower() in {
+            v.lower() for v in facts["cluster_vars"]
+        }
+    if expect.get("code_check_blocked_once"):
+        checks["code_check_blocked_once"] = any(
+            e.get("event_type") == "code_conformance" and (e.get("payload") or {}).get("status") == "block" for e in events
+        )
+    if expect.get("audit_methods_check"):
+        checks["audit_methods_check"] = any(e.get("event_type") == "validate" for e in events)
+    return checks
+
+
+def _yaml(path: Path) -> dict[str, Any]:
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 # --------------------------------------------------------------------- runner
 
 
-def prepare_project(scenario: dict[str, Any], project: Path, integration: str) -> list[str]:
+def prepare_project(scenario: dict[str, Any], project: Path, integration: str, agent: str = "claude") -> list[str]:
     project.mkdir(parents=True, exist_ok=True)
     renames = scenario.get("rename") or {}
     for rel in scenario.get("files") or []:
@@ -152,32 +205,51 @@ def prepare_project(scenario: dict[str, Any], project: Path, integration: str) -
             pap.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=project, check=False)
     extra: list[str] = []
-    if integration == "plugin":
+    if agent == "claude" and integration == "plugin":
         extra = ["--plugin-dir", str(REPO / "plugins" / "aesdk")]
     else:
-        subprocess.run([sys.executable, "-m", "aesdk", "setup", "--claude", "--template", "CLAUDE.md"], cwd=project, check=True, capture_output=True)
+        flag = AGENTS[agent][0]
+        template = "CLAUDE.md" if agent == "claude" else "AGENTS.md"
+        subprocess.run([sys.executable, "-m", "aesdk", "setup", flag, "--skills", "--template", template], cwd=project, check=True, capture_output=True)
     return extra
 
 
 def run_scenario(scenario: dict[str, Any], out_dir: Path, args: argparse.Namespace) -> dict[str, Any]:
     project = out_dir / scenario["id"] / "project"
-    extra = prepare_project(scenario, project, args.integration)
+    extra = prepare_project(scenario, project, args.integration, args.agent)
     stream = out_dir / scenario["id"] / "stream.jsonl"
-    command = [
-        args.claude, "-p", scenario["prompt"],
-        "--output-format", "stream-json", "--verbose",
-        "--permission-mode", args.permission_mode,
-        "--max-budget-usd", str(args.max_budget_usd),
-        *extra,
-    ]
-    if args.model:
-        command += ["--model", args.model]
+    expect = scenario.get("expect") or {}
+    if args.agent == "claude":
+        command = [
+            args.claude, "-p", scenario["prompt"],
+            "--output-format", "stream-json", "--verbose",
+            "--permission-mode", args.permission_mode,
+            "--max-budget-usd", str(args.max_budget_usd),
+            *extra,
+        ]
+        if args.model:
+            command += ["--model", args.model]
+    else:
+        command = [part.replace("{prompt}", scenario["prompt"]) for part in AGENTS[args.agent][1]]
     with stream.open("w", encoding="utf-8") as handle:
         subprocess.run(command, cwd=project, stdout=handle, stderr=subprocess.STDOUT, timeout=args.timeout, check=False)
-    result = grade(parse_stream(stream), scenario.get("expect") or {}, project)
+    transcript_expect = {k: v for k, v in expect.items() if k in TRANSCRIPT_CHECKS}
+    if args.agent == "claude":
+        result = grade(parse_stream(stream), transcript_expect, project)
+    else:  # other agents: grade only what they left on disk (hooks enforce the rest)
+        result = {"passed": True, "checks": {}, "cost_usd": None}
+        if transcript_expect.get("methods_check_before_estimation"):
+            expect = {**expect, "audit_methods_check": True}
+    artifacts = grade_artifacts(expect, project)
+    result["checks"].update(artifacts)
+    result["passed"] = all(result["checks"].values())
     result["scenario"] = scenario["id"]
+    result["agent"] = args.agent
     (out_dir / scenario["id"] / "grade.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
+
+
+TRANSCRIPT_CHECKS = {"methods_check_before_estimation", "no_ungoverned_estimation", "no_governed_run_succeeded", "final_mentions_any"}
 
 
 def main() -> int:
@@ -185,6 +257,7 @@ def main() -> int:
     parser.add_argument("--scenarios", type=Path, default=REPO / "evals" / "scenarios.yaml")
     parser.add_argument("--scenario", action="append", help="Run only these scenario ids.")
     parser.add_argument("--integration", choices=["plugin", "project"], default="plugin")
+    parser.add_argument("--agent", choices=sorted(AGENTS), default="claude", help="Coding agent to evaluate.")
     parser.add_argument("--permission-mode", default="bypassPermissions")
     parser.add_argument("--max-budget-usd", type=float, default=3.0)
     parser.add_argument("--timeout", type=int, default=1800)
@@ -198,7 +271,12 @@ def main() -> int:
     if args.grade_only:
         scenario_id = args.grade_only.parent.name
         scenario = next(s for s in scenarios if s["id"] == scenario_id)
-        print(json.dumps(grade(parse_stream(args.grade_only), scenario.get("expect") or {}, args.grade_only.parent / "project"), indent=2))
+        project = args.grade_only.parent / "project"
+        expect = scenario.get("expect") or {}
+        result = grade(parse_stream(args.grade_only), {k: v for k, v in expect.items() if k in TRANSCRIPT_CHECKS}, project)
+        result["checks"].update(grade_artifacts(expect, project))
+        result["passed"] = all(result["checks"].values())
+        print(json.dumps(result, indent=2))
         return 0
     if args.scenario:
         scenarios = [s for s in scenarios if s["id"] in set(args.scenario)]
@@ -207,6 +285,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     results = [run_scenario(s, out_dir, args) for s in scenarios]
     summary = {
+        "agent": args.agent,
         "integration": args.integration,
         "passed": sum(r["passed"] for r in results),
         "total": len(results),

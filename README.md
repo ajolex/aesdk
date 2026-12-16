@@ -26,7 +26,9 @@ That's it. Then describe your analysis to your AI assistant in plain language.
 |---|---|
 | Claude Code | `/plugin install aesdk --marketplace ajolex/aesdk` (or `aesdk setup --claude`). Hooks block analysis code that skips the check. |
 | Claude Desktop | `aesdk connect-claude`, or `aesdk mcpb` and double-click the file. |
-| Codex, Copilot, other agents | `aesdk setup` writes `AGENTS.md`. |
+| Gemini CLI | `aesdk setup --gemini`. Same hooks as Claude Code. |
+| GitHub Copilot CLI / cloud agent | `aesdk setup --copilot`. Same hooks. |
+| Codex, other agents | `aesdk setup --skills` writes `AGENTS.md` and Agent Skills. |
 | ChatGPT / Claude chat | `aesdk chat-guide --target chatgpt` (or `claude`) and paste it in. |
 
 ## What the agent runs
@@ -34,11 +36,15 @@ That's it. Then describe your analysis to your AI assistant in plain language.
 ```bash
 aesdk agent intake --prompt "Estimate the policy effect with DiD" --method did --output-dir .
 aesdk agent preflight --method did --pap pap.yaml --proposal proposal.json
+aesdk agent check-code --pap pap.yaml --proposal proposal.json --code-file analysis.py
 aesdk agent run --method did --pap pap.yaml --proposal proposal.json --code-file analysis.py
-aesdk agent report --blob .aesdk.json --output workflow.html
+aesdk agent package --pap pap.yaml --proposal proposal.json
 ```
 
-A block stops the analysis. A warning needs your OK.
+A block stops the analysis. A warning needs your OK. `check-code` catches code that
+quietly does something other than the plan (wrong clustering, missing fixed effects,
+a different outcome). `package` writes the README's AI Use Statement for journals and
+funders.
 
 ## Try it
 
@@ -58,6 +64,7 @@ documented econometric guardrails and stops on clear violations.
 
 ## More
 
-- [Full guide](docs/GUIDE.md): Python API, Stata/R, AI Replicability Passport, data-aware checks, MCP, evals
+- [Full guide](docs/GUIDE.md): Python API, Stata/R, code-vs-plan check, replication packages, AI Replicability Passport, data-aware checks, MCP, evals
+- [Tell us how you use AESDK](https://github.com/ajolex/aesdk/issues/new?template=how-i-use-aesdk.md)
 - [How it works](docs/PROJECT_FUNCTIONALITY.md)
 - [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · Apache-2.0

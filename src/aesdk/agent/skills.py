@@ -73,14 +73,21 @@ econometric guardrails; it does not prove the design is correct.
    also reads the declared dataset and cross-checks it against the plan.
    - **block** = hard stop. Explain the problem and the fix; do not write or run analysis code.
    - **warn** = explain it and get a clear plain-language go-ahead before continuing.
-5. **Run under governance.** `aesdk agent run --method <method> --pap pap.yaml --proposal proposal.json --code-file analysis.py`
-   (also `.do` for Stata and `.R` for R). Never run estimation scripts directly with
-   `python`, `Rscript`, or `stata`; AESDK hooks may deny that.
-6. **Report.** `aesdk agent report --blob .aesdk.json --output workflow.html` for a shareable summary.
-7. **AI provenance.** If AI materially shaped code, data, or variables, document `ai_use` and
-   write `aesdk agent ai-passport --pap pap.yaml --proposal proposal.json --output ai.lock.json`.
-   Archived sessions in `.aesdk/sessions/` are picked up automatically. Never claim a human
-   review that did not happen.
+5. **Check the code against the plan.** After writing analysis code, run
+   `aesdk agent check-code --pap pap.yaml --proposal proposal.json --code-file analysis.py`
+   (`.do` and `.R` too). It confirms the code estimates the registered outcome and treatment with
+   the registered fixed effects, standard errors, and clustering. If it reports a mismatch, fix the
+   **code**; change the plan only if the researcher decides the design changed, then re-run preflight.
+6. **Run under governance.** `aesdk agent run --method <method> --pap pap.yaml --proposal proposal.json --code-file analysis.py`
+   (also `.do` for Stata and `.R` for R). It repeats the code check, runs the code, and then checks
+   that the printed results report the registered inference. Print full regression output so that
+   check can run. Never run estimation scripts directly with `python`, `Rscript`, or `stata`; AESDK
+   hooks may deny that.
+7. **Report.** `aesdk agent report --blob .aesdk.json --output workflow.html` for a shareable summary.
+8. **Replication package.** `aesdk agent package --pap pap.yaml --proposal proposal.json` writes the
+   README's AI Use Statement and, when AI outputs feed the results, `ai_documentation/ai_log.md`
+   (World Bank AI reproducibility guidelines). Document `ai_use` first; archived prompts and
+   sessions in `.aesdk/` are picked up automatically. Never claim a human review that did not happen.
 
 ## Rules
 

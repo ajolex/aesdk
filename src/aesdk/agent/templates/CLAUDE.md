@@ -68,11 +68,17 @@ econometric analysis code, use AESDK first.
   they clearly agree.
 - Do not invent assumptions, diagnostics, citations, estimator requirements,
   task files, or AI-use evidence. If something is unknown, ask.
+- After writing analysis code, check it against the plan: `aesdk agent check-code
+  --pap pap.yaml --proposal proposal.json --code-file analysis.py`. If it reports
+  a mismatch (for example the wrong clustering), fix the code, not the plan.
 - Run the analysis under governed execution (you run it): `aesdk agent run
   --method <method> --pap pap.yaml --proposal proposal.json --code-file
   analysis.py`. AESDK also gates Stata `.do` files and R scripts the same way.
 - Offer a plain-language summary, and for a shareable write-up create the HTML
   report with `aesdk agent report --blob .aesdk.json --output workflow.html`.
+- For a replication package, run `aesdk agent package --pap pap.yaml --proposal
+  proposal.json`: it writes the README's AI Use Statement and, when AI outputs
+  feed the results, `ai_documentation/ai_log.md`.
 
 ## Agent features to use
 

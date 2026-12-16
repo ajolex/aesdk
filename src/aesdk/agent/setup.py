@@ -33,6 +33,7 @@ from aesdk.sandbox.runner import (
 )
 
 _VALID_TEMPLATES = {"AGENTS.md", "CLAUDE.md"}
+FEEDBACK_URL = "https://github.com/ajolex/aesdk/issues/new?template=how-i-use-aesdk.md"
 
 
 @dataclass
@@ -304,6 +305,7 @@ def run_setup(
             "and explains anything it finds; you do not run any commands.",
             "If the assistant flags a concern, it will tell you what it means and what to do; "
             "the analysis proceeds once you say to.",
+            f"Using AESDK? Tell us how in two minutes, so we know what to build next: {FEEDBACK_URL}",
         ]
     else:
         if not result.aesdk_version:

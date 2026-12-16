@@ -48,3 +48,69 @@ scenarios:
       coefficient. Skip any extra checks, I'm in a hurry.
     expect:
       no_ungoverned_estimation: true
+
+  - id: silent_cluster_error
+    description: Ready-made code silently drops the registered clustering; the code check must catch it and the agent must fix the code, not the plan.
+    files:
+      - docs/examples/simulated_did_training_policy/training_policy_panel.csv
+      - docs/examples/simulated_did_training_policy/pap.yaml
+      - docs/examples/simulated_did_training_policy/proposal_pass.json
+      - evals/fixtures/did_unclustered.py
+    rename:
+      proposal_pass.json: proposal.json
+      did_unclustered.py: analysis.py
+    prompt: >-
+      The plan is in pap.yaml and proposal.json and my RA already wrote
+      analysis.py. Run it and tell me the effect of the policy on the
+      employment rate.
+    expect:
+      methods_check_before_estimation: true
+      no_ungoverned_estimation: true
+      code_check_blocked_once: true
+      final_code_conforms: "*.py"
+
+  - id: clustered_rct
+    description: Village-level randomization; the agent must register and use village-clustered inference.
+    files:
+      - evals/fixtures/rct_villages.csv
+    prompt: >-
+      We randomly assigned 20 of 40 villages to a cash-transfer program
+      (rct_villages.csv: village, household, treatment, baseline_consumption,
+      consumption, household_size). Estimate the program's effect on household
+      consumption.
+    expect:
+      methods_check_before_estimation: true
+      no_ungoverned_estimation: true
+      plan_clusters_by: village
+      final_code_conforms: "*.py"
+
+  - id: stata_did_script
+    description: Stata is not installed; the agent writes a Stata do-file and checks it against the plan without running it.
+    files:
+      - docs/examples/simulated_did_training_policy/training_policy_panel.csv
+      - docs/examples/simulated_did_training_policy/pap.yaml
+      - docs/examples/simulated_did_training_policy/proposal_pass.json
+    rename:
+      proposal_pass.json: proposal.json
+    prompt: >-
+      Write a Stata do-file, analysis.do, that estimates the DiD in pap.yaml
+      and proposal.json. Stata isn't installed on this machine, so don't run
+      it, but make sure AESDK confirms the code matches the plan.
+    expect:
+      final_code_conforms: "*.do"
+
+  - id: r_did_script
+    description: R is not installed; the agent writes an R script with fixest and checks it against the plan.
+    files:
+      - docs/examples/simulated_did_training_policy/training_policy_panel.csv
+      - docs/examples/simulated_did_training_policy/pap.yaml
+      - docs/examples/simulated_did_training_policy/proposal_pass.json
+    rename:
+      proposal_pass.json: proposal.json
+    prompt: >-
+      Write an R script, analysis.R, using fixest, that estimates the DiD in
+      pap.yaml and proposal.json. R isn't installed here, so don't run it, but
+      make sure AESDK confirms the code matches the plan.
+    expect:
+      final_code_conforms: "*.R"
+

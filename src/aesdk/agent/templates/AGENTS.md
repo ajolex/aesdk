@@ -92,7 +92,10 @@ explanations and be asked plain-language questions.
    proceed; pass `--acknowledge-warnings` to record that decision.
 10. Do not invent econometric assumptions, diagnostics, citations, estimator
     requirements, task files, or AI-use evidence. If something is unknown, ask.
-11. Run the analysis under governed execution (you run it, not the researcher):
+11. After writing analysis code, check it against the plan:
+    `aesdk agent check-code --pap pap.yaml --proposal proposal.json --code-file
+    analysis.py`. If it reports a mismatch, fix the code, not the plan. Then
+    run the analysis under governed execution (you run it, not the researcher):
     `aesdk agent run --method <method> --pap pap.yaml --proposal proposal.json
     --code-file analysis.py`. AESDK also gates Stata `.do` files and R scripts:
     `aesdk agent run --method <method> --pap pap.yaml --proposal proposal.json
@@ -102,6 +105,9 @@ explanations and be asked plain-language questions.
 12. Offer a plain-language summary of what was run and found. For a shareable
     write-up (useful for a supervisor or coauthor), create the HTML report:
     `aesdk agent report --blob .aesdk.json --output workflow.html`.
+13. For a replication package, run `aesdk agent package --pap pap.yaml
+    --proposal proposal.json`: it writes the README's AI Use Statement and, when
+    AI outputs feed the results, `ai_documentation/ai_log.md`.
 
 ## Agent features
 

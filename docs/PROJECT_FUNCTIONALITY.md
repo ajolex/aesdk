@@ -197,6 +197,9 @@ AESDK enforces its workflow inside coding agents rather than only describing it:
 - **Claude Code plugin and marketplace**: `plugins/aesdk`, `.claude-plugin/marketplace.json`; includes the `aesdk-methods-reviewer` subagent and `/aesdk-check`, `/aesdk-report`.
 - **MCP server**: read-only annotated tools with typed output, resources, prompts, elicitation, stdio or streamable HTTP, and a one-click `aesdk.mcpb` Claude Desktop bundle.
 - **Agent-session provenance**: the AI passport summarizes archived transcripts (models actually used, permission modes, MCP servers, subagents, compaction) and flags contradictions with the declared `ai_use`.
+- **Code-vs-plan check**: `aesdk agent check-code` and `aesdk agent run` compare the analysis code (Python, R, Stata) with the plan's outcome, treatment, fixed effects, standard errors and clustering, then verify the reported inference in the run output.
+- **Replication packages**: `aesdk agent package` writes the AI Use Statement and `ai_documentation/ai_log.md` following the World Bank AI reproducibility guidelines, with an AEA-style README skeleton.
+- **Gemini CLI and GitHub Copilot**: the same hooks, installed with `aesdk setup --gemini` / `--copilot`.
 - **Agent evals**: `evals/run_agent_evals.py` runs a real agent headless on scenario projects and grades whether it followed AESDK.
 
 Most research users will not need these details on day one. They are there for teams that need stronger auditability.
