@@ -793,6 +793,11 @@ def agent_run_cmd(
         "--timeout-seconds",
         help="Execution timeout for Python, Stata, or R code. Useful for longer Stata/R jobs.",
     ),
+    code_check_override: str | None = typer.Option(
+        None,
+        "--code-check-override",
+        help="Run despite a code-vs-plan block, with a written justification (recorded in .aesdk.json).",
+    ),
 ) -> None:
     from aesdk.agent.run import run_analysis
     from aesdk.sandbox.runner import infer_language_from_path, normalize_language
@@ -809,8 +814,19 @@ def agent_run_cmd(
         policy_version=policy_version,
         acknowledge_warnings=acknowledge_warnings,
         timeout_seconds=timeout_seconds,
+        code_check_override=code_check_override,
     )
     typer.echo(f"status={result.status} blocked={result.blocked} blob={result.blob_path}")
+    if result.code_check is not None and result.code_check.findings:
+        typer.echo(result.code_check.explain())
+        if result.code_check_overridden:
+            typer.echo("code_check_overridden=True (justification recorded in .aesdk.json)")
+    if result.output_check is not None:
+        typer.echo(f"output_check={result.output_check['status']}")
+        for finding in result.output_check["findings"]:
+            typer.echo(f"- [{finding['severity']}] {finding['message']}")
+    if result.code_check is not None and result.code_check.blocked and not result.code_check_overridden:
+        raise typer.Exit(code=1)
     if result.preflight.blocked or result.warning_acknowledgement_required:
         typer.echo(result.preflight.explain())
         if result.warning_acknowledgement_required:
@@ -820,6 +836,35 @@ def agent_run_cmd(
         if result.sandbox is not None:
             for diagnostic in result.sandbox.diagnostics:
                 typer.echo(f"- {diagnostic.code} severity={diagnostic.severity} message={diagnostic.message}")
+        raise typer.Exit(code=1)
+
+
+@agent_app.command("check-code")
+def agent_check_code_cmd(
+    pap: Path = typer.Option(..., exists=True, help="Pre-analysis plan (pap.yaml)."),
+    code_file: Path = typer.Option(..., exists=True, help="Analysis script (.py, .R, .do)."),
+    proposal: Path | None = typer.Option(None, exists=True, help="Proposal JSON."),
+    language: str | None = typer.Option(None, "--language", help="python|r|stata (default: from extension)."),
+    output: Path | None = typer.Option(
+        None, "--output", exists=True, help="Optional printed output or Stata log to verify reported inference."
+    ),
+    output_format: str = typer.Option("text", "--format", help="text|json"),
+) -> None:
+    """Check that analysis code implements the plan (outcome, treatment, fixed effects, standard errors)."""
+
+    from aesdk.agent.conformance import check_code
+
+    report = check_code(pap_path=pap, code_path=code_file, proposal=proposal, language=language, output_path=output)
+    if output_format.lower() == "json":
+        typer.echo(json.dumps(report, indent=2))
+    else:
+        typer.echo(f"status={report['code']['status']}")
+        typer.echo(report["explanation"])
+        if "output" in report:
+            typer.echo(f"output_check={report['output']['status']}")
+            for finding in report["output"]["findings"]:
+                typer.echo(f"- [{finding['severity']}] {finding['message']}")
+    if report["code"]["status"] == "block" or report.get("output", {}).get("status") == "fail":
         raise typer.Exit(code=1)
 
 
@@ -1012,6 +1057,10 @@ def setup_cmd(
         "--claude",
         help="Install the full Claude Code integration into .claude/ (hooks, skills, reviewer subagent, commands).",
     ),
+    gemini: bool = typer.Option(False, "--gemini", help="Also enforce AESDK in Gemini CLI (.gemini/settings.json hooks + skills)."),
+    copilot: bool = typer.Option(
+        False, "--copilot", help="Also enforce AESDK in GitHub Copilot CLI/cloud agent (.github/hooks/aesdk.json + skills)."
+    ),
     output_format: str = typer.Option("text", "--format", help="Output format: text|json"),
 ) -> None:
     """Get AESDK ready in one step and print a plain-language summary.
@@ -1030,6 +1079,7 @@ def setup_cmd(
         install_hooks=hooks,
         write_skills=skills,
         claude=claude,
+        agents=[name for name, wanted in (("gemini", gemini), ("copilot", copilot)) if wanted],
     )
     if output_format.lower() == "json":
         typer.echo(json.dumps(result.to_dict(), indent=2))
@@ -1149,15 +1199,23 @@ def hook_cmd(
 def hooks_install_cmd(
     project_dir: Path = typer.Option(Path("."), "--project-dir", help="Project folder to install hooks into."),
     command: str = typer.Option("aesdk", "--command", help="Command used to invoke AESDK from the hook."),
+    agent: list[str] = typer.Option(
+        None, "--agent", help="claude (default), gemini, copilot, or all. Repeatable."
+    ),
 ) -> None:
-    """Merge AESDK hooks into <project>/.claude/settings.json (idempotent)."""
+    """Install AESDK hooks for Claude Code, Gemini CLI, and/or GitHub Copilot (idempotent)."""
 
-    from aesdk.agent.hooks import install_claude_hooks
+    from aesdk.agent.hooks import INSTALLERS
 
-    path = install_claude_hooks(project_dir, command=command)
-    typer.echo(f"hooks_installed={path}")
+    wanted = agent or ["claude"]
+    if "all" in wanted:
+        wanted = sorted(INSTALLERS)
+    for name in wanted:
+        if name not in INSTALLERS:
+            raise typer.BadParameter(f"agent must be one of: {', '.join(sorted(INSTALLERS))}, all")
+        typer.echo(f"hooks_installed[{name}]={INSTALLERS[name](project_dir, command=command)}")
     typer.echo(
-        "Claude Code will now block estimation code that skips the AESDK methods check, "
+        "The agent will now block estimation code that skips the AESDK methods check, "
         "archive prompts to .aesdk/prompts.jsonl, and archive session transcripts to .aesdk/sessions/. "
         "Set AESDK_HOOK_MODE=warn to only warn."
     )
@@ -1166,12 +1224,18 @@ def hooks_install_cmd(
 @hooks_app.command("show")
 def hooks_show_cmd(
     command: str = typer.Option("aesdk", "--command", help="Command used to invoke AESDK from the hook."),
+    agent: str = typer.Option("claude", "--agent", help="claude, gemini, or copilot."),
 ) -> None:
-    """Print the hooks block to paste into a Claude Code settings.json."""
+    """Print the hooks configuration for an agent."""
 
-    from aesdk.agent.hooks import claude_hook_settings
+    from aesdk.agent import hooks as h
 
-    typer.echo(json.dumps({"hooks": claude_hook_settings(command)}, indent=2))
+    if agent == "copilot":
+        typer.echo(json.dumps(h.copilot_hook_settings(command), indent=2))
+    elif agent == "gemini":
+        typer.echo(json.dumps({"hooks": h.gemini_hook_settings(command)}, indent=2))
+    else:
+        typer.echo(json.dumps({"hooks": h.claude_hook_settings(command)}, indent=2))
 
 
 @skills_app.command("write")

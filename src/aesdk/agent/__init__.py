@@ -42,6 +42,9 @@ _EXPORTS = {
     "summarize_sessions": "transcripts",
     "install_claude_hooks": "hooks",
     "write_skills": "skills",
+    "check_code": "conformance",
+    "check_code_conformance": "conformance",
+    "verify_outputs": "conformance",
 }
 
 __all__ = sorted(_EXPORTS)

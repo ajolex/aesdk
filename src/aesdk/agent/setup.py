@@ -52,6 +52,7 @@ class SetupResult:
     hooks_installed: str | None = None
     skills_written: list[str] = field(default_factory=list)
     claude_extras: list[str] = field(default_factory=list)
+    other_agent_hooks: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     next_steps: list[str] = field(default_factory=list)
 
@@ -72,6 +73,7 @@ class SetupResult:
             "hooks_installed": self.hooks_installed,
             "skills_written": self.skills_written,
             "claude_extras": self.claude_extras,
+            "other_agent_hooks": self.other_agent_hooks,
             "notes": self.notes,
             "next_steps": self.next_steps,
         }
@@ -106,6 +108,10 @@ class SetupResult:
                 "Turned on automatic enforcement for Claude Code: analysis code that skips the "
                 "methods check is stopped, and prompts and session records are saved under .aesdk/."
             )
+        if self.other_agent_hooks:
+            lines.append("")
+            labels = ["Gemini CLI" if ".gemini" in p else "GitHub Copilot" for p in self.other_agent_hooks]
+            lines.append("Turned on the same enforcement for " + " and ".join(labels) + ".")
         if self.skills_written:
             lines.append("")
             lines.append(
@@ -160,6 +166,7 @@ def run_setup(
     install_hooks: bool = False,
     write_skills: bool = False,
     claude: bool = False,
+    agents: list[str] | None = None,
 ) -> SetupResult:
     """Verify the environment, optionally write assistant templates, and report.
 
@@ -169,7 +176,9 @@ def run_setup(
     ``.claude/settings.json``; ``write_skills`` writes AESDK Agent Skills into
     ``.claude/skills`` and ``.agents/skills``. ``claude`` installs the full
     Claude Code integration (hooks, skills, methods-reviewer subagent, and
-    slash commands) into ``.claude/``.
+    slash commands) into ``.claude/``. ``agents`` lists other coding agents
+    to enforce AESDK in (``gemini``, ``copilot``): their hooks are installed
+    and AESDK skills are written to ``.agents/skills``, which both read.
     """
 
     result = SetupResult()
@@ -240,6 +249,17 @@ def run_setup(
             result.hooks_installed = str(install_claude_hooks(out))
         except Exception as exc:
             result.notes.append(f"Could not install Claude Code hooks: {exc}")
+    for agent in agents or []:
+        try:
+            from aesdk.agent.hooks import INSTALLERS
+
+            installer = INSTALLERS[agent]
+            result.other_agent_hooks.append(str(installer(out)))
+            write_skills = True
+        except KeyError:
+            result.notes.append(f"Unknown agent {agent!r}; use claude, gemini, or copilot.")
+        except Exception as exc:
+            result.notes.append(f"Could not install {agent} hooks: {exc}")
     if write_skills:
         try:
             from aesdk.agent.skills import write_skills as _write_skills

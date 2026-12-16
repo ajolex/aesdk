@@ -12,6 +12,9 @@ from typing import Any
 from ._version import __version__
 
 _EXPORTS = {
+    "check_code": "aesdk.agent",
+    "check_code_conformance": "aesdk.agent",
+    "verify_outputs": "aesdk.agent",
     "AgentContext": "aesdk.agent",
     "AIPassportResult": "aesdk.agent",
     "AnalysisRunResult": "aesdk.agent",

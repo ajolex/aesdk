@@ -16,7 +16,11 @@ hooks run *outside* the model, so a blocked analysis actually stays blocked:
   compaction) for the AI passport.
 
 The handlers are pure functions over the hook payload (a dict) so they are easy
-to test; ``run_hook`` adapts them to the Claude Code stdin/stdout protocol.
+to test. ``run_hook`` adapts them to each agent's stdin/stdout protocol:
+Claude Code, GitHub Copilot CLI (both its native camelCase hooks and the
+Claude-compatible format it also reads), and Gemini CLI. Payloads are
+normalized to Claude's field and tool names, and the decision is written back
+in the calling agent's format.
 
 ``AESDK_HOOK_MODE`` controls enforcement: ``enforce`` (default) denies,
 ``warn`` allows but tells the agent why it should not have, ``off`` disables
@@ -265,6 +269,69 @@ def latest_validation_status(cwd: str | Path = ".", blob_path: str | Path | None
 # --------------------------------------------------------------------------
 
 
+_GEMINI_TOOLS = {"run_shell_command": "Bash", "write_file": "Write", "replace": "Edit"}
+_COPILOT_TOOLS = {
+    "bash": "Bash",
+    "powershell": "Bash",
+    "create": "Write",
+    "edit": "Edit",
+    "str_replace_editor": "Edit",
+    "apply_patch": "Edit",
+}
+_GEMINI_EVENTS = {"BeforeTool", "AfterTool", "BeforeAgent", "AfterAgent", "BeforeModel", "AfterModel", "PreCompress"}
+
+
+def normalize_payload(payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Return ``(agent, payload)`` with Claude Code field and tool names.
+
+    ``agent`` is ``claude``, ``copilot`` (camelCase hooks) or ``gemini``.
+    Copilot's PascalCase hooks already use Claude names and are treated as
+    ``claude``; the Claude-format reply also carries Copilot's fields.
+    """
+
+    if "toolName" in payload or "sessionId" in payload or "toolArgs" in payload:
+        args = payload.get("toolArgs")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except json.JSONDecodeError:
+                args = {"command": args}
+        normalized = {
+            "session_id": payload.get("sessionId"),
+            "cwd": payload.get("cwd"),
+            "prompt": payload.get("prompt"),
+            "transcript_path": payload.get("transcriptPath"),
+            "reason": payload.get("reason"),
+            "tool_name": _COPILOT_TOOLS.get(str(payload.get("toolName") or ""), payload.get("toolName")),
+            "tool_input": _normalize_tool_input(args if isinstance(args, dict) else {}),
+        }
+        return "copilot", normalized
+    tool = str(payload.get("tool_name") or "")
+    if payload.get("hook_event_name") in _GEMINI_EVENTS or tool in _GEMINI_TOOLS:
+        normalized = dict(payload)
+        normalized["tool_name"] = _GEMINI_TOOLS.get(tool, tool)
+        normalized["tool_input"] = _normalize_tool_input(payload.get("tool_input") or {})
+        return "gemini", normalized
+    normalized = dict(payload)
+    if isinstance(payload.get("tool_input"), dict):
+        normalized["tool_input"] = _normalize_tool_input(payload["tool_input"])
+    return "claude", normalized
+
+
+def _normalize_tool_input(tool_input: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(tool_input)
+    for key in ("path", "filePath", "filepath"):
+        if key in tool_input and "file_path" not in normalized:
+            normalized["file_path"] = tool_input[key]
+    for key in ("file_text", "fileText", "text"):
+        if key in tool_input and "content" not in normalized:
+            normalized["content"] = tool_input[key]
+    for key in ("new_str", "newString", "new_text"):
+        if key in tool_input and "new_string" not in normalized:
+            normalized["new_string"] = tool_input[key]
+    return normalized
+
+
 def hook_mode() -> str:
     mode = (os.getenv("AESDK_HOOK_MODE") or "enforce").strip().lower()
     return mode if mode in {"enforce", "warn", "off"} else "enforce"
@@ -425,7 +492,8 @@ def session_end(payload: dict[str, Any], sessions_dir: str | Path | None = None)
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)
     sessions = Path(sessions_dir) if sessions_dir else _archive_root(payload) / "sessions"
     sessions.mkdir(parents=True, exist_ok=True)
-    destination = sessions / f"{safe_id}.jsonl"
+    suffix = source.suffix if source.suffix in {".jsonl", ".json"} else ".jsonl"
+    destination = sessions / f"{safe_id}{suffix}"
     shutil.copyfile(source, destination)
     summary = summarize_transcript(destination)
     summary["archived_at"] = _now()
@@ -470,40 +538,59 @@ HANDLERS = {
 
 
 def run_hook(event: str, raw_stdin: str) -> tuple[int, str, str]:
-    """Run a hook handler on Claude Code's stdin JSON.
+    """Run a hook handler on an agent's stdin JSON.
 
-    Returns ``(exit_code, stdout, stderr)``. Archiving failures never block
-    the agent; only the pre-tool-use guard can deny.
+    Returns ``(exit_code, stdout, stderr)`` in the calling agent's format.
+    Archiving failures never block the agent; only the pre-tool-use guard can
+    deny.
     """
 
     handler = HANDLERS.get(event)
     if handler is None:
         return 1, "", f"Unknown AESDK hook event: {event}. Use one of: {', '.join(sorted(HANDLERS))}"
     try:
-        payload = json.loads(raw_stdin) if raw_stdin.strip() else {}
+        raw = json.loads(raw_stdin) if raw_stdin.strip() else {}
     except json.JSONDecodeError:
         return 0, "", "AESDK hook: could not parse hook input; allowing."
+    agent, payload = normalize_payload(raw if isinstance(raw, dict) else {})
     try:
         decision = handler(payload)
     except Exception as exc:  # never break the agent session over archiving
         return 0, "", f"AESDK hook {event} failed: {exc}"
     if decision.action == "context":
+        if agent == "copilot":
+            return 0, json.dumps({"additionalContext": decision.reason}), ""
         output = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": decision.reason}}
         return 0, json.dumps(output), ""
     if event != "pre-tool-use" or decision.action == "allow":
         return 0, "", ""
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny" if decision.denied else "allow",
-            "permissionDecisionReason": decision.reason,
-        }
-    }
     if decision.action == "warn":
-        output["hookSpecificOutput"].pop("permissionDecision")
-        output["hookSpecificOutput"].pop("permissionDecisionReason")
-        output["hookSpecificOutput"]["additionalContext"] = decision.reason
-        output["systemMessage"] = decision.reason
+        if agent == "copilot":
+            return 0, "", decision.reason
+        if agent == "gemini":
+            return 0, json.dumps({"systemMessage": decision.reason}), ""
+        output = {
+            "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": decision.reason},
+            "systemMessage": decision.reason,
+        }
+        return 0, json.dumps(output), ""
+    if agent == "gemini":
+        return 0, json.dumps({"decision": "deny", "reason": decision.reason}), ""
+    output: dict[str, Any] = {
+        "permissionDecision": "deny",
+        "permissionDecisionReason": decision.reason,
+    }
+    if agent == "claude":
+        # Claude Code reads hookSpecificOutput; Copilot CLI running the same
+        # Claude-format hooks reads the top-level fields. Claude Code accepts both.
+        output = {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": decision.reason,
+            },
+            **output,
+        }
     return 0, json.dumps(output), ""
 
 
@@ -548,3 +635,80 @@ def install_claude_hooks(project_dir: str | Path = ".", command: str = "aesdk") 
         hooks[event] = existing + groups
     settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
     return settings_path
+
+
+def _merge_json(path: Path, update) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data: dict[str, Any] = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig") or "{}")
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{path} is not valid JSON; fix it before installing AESDK hooks") from exc
+    update(data)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _is_aesdk_hook(entry: dict[str, Any]) -> bool:
+    text = " ".join(str(entry.get(key, "")) for key in ("command", "bash", "powershell"))
+    return "aesdk" in text and " hook " in f"{text} "
+
+
+def gemini_hook_settings(command: str = "aesdk") -> dict[str, Any]:
+    """Return the ``hooks`` block for a Gemini CLI settings.json."""
+
+    def group(event: str, matcher: str | None = None) -> dict[str, Any]:
+        entry = {"name": f"aesdk-{event}", "type": "command", "command": f"{command} hook {event}", "timeout": 30000}
+        block: dict[str, Any] = {"hooks": [entry]}
+        if matcher:
+            block["matcher"] = matcher
+        return block
+
+    return {
+        "SessionStart": [group("session-start")],
+        "BeforeTool": [group("pre-tool-use", "run_shell_command|write_file|replace")],
+        "BeforeAgent": [group("user-prompt")],
+        "SessionEnd": [group("session-end")],
+    }
+
+
+def install_gemini_hooks(project_dir: str | Path = ".", command: str = "aesdk") -> Path:
+    """Merge AESDK hooks into ``<project>/.gemini/settings.json`` (idempotent)."""
+
+    def update(settings: dict[str, Any]) -> None:
+        hooks = settings.setdefault("hooks", {})
+        for event, groups in gemini_hook_settings(command).items():
+            kept = [g for g in hooks.get(event, []) if not any(_is_aesdk_hook(h) for h in g.get("hooks", []))]
+            hooks[event] = kept + groups
+
+    return _merge_json(Path(project_dir) / ".gemini" / "settings.json", update)
+
+
+def copilot_hook_settings(command: str = "aesdk") -> dict[str, Any]:
+    """Return a GitHub Copilot hooks file (``.github/hooks/aesdk.json``)."""
+
+    def entry(event: str) -> dict[str, Any]:
+        return {"type": "command", "bash": f"{command} hook {event}", "powershell": f"{command} hook {event}", "timeoutSec": 30}
+
+    return {
+        "version": 1,
+        "hooks": {
+            "sessionStart": [entry("session-start")],
+            "preToolUse": [entry("pre-tool-use")],
+            "userPromptSubmitted": [entry("user-prompt")],
+            "sessionEnd": [entry("session-end")],
+        },
+    }
+
+
+def install_copilot_hooks(project_dir: str | Path = ".", command: str = "aesdk") -> Path:
+    """Write ``<project>/.github/hooks/aesdk.json`` for Copilot CLI and cloud agent."""
+
+    path = Path(project_dir) / ".github" / "hooks" / "aesdk.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(copilot_hook_settings(command), indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+INSTALLERS = {"claude": install_claude_hooks, "gemini": install_gemini_hooks, "copilot": install_copilot_hooks}

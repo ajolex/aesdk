@@ -49,6 +49,26 @@ def _content_blocks(message: Any) -> list[dict[str, Any]]:
     return []
 
 
+def _load_whole_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _walk(node: Any) -> Iterator[tuple[str, Any]]:
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            for key, value in current.items():
+                yield key, value
+                if isinstance(value, (dict, list)):
+                    stack.append(value)
+        elif isinstance(current, list):
+            stack.extend(item for item in current if isinstance(item, (dict, list)))
+
+
 def sha256_file(path: str | Path) -> str:
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
@@ -147,6 +167,23 @@ def summarize_transcript(path: str | Path) -> dict[str, Any]:
                     assistant_turns += 1
             elif rtype == "compacted":
                 compactions += 1
+
+    if records <= 1 and not models and not assistant_turns:
+        # Whole-file JSON transcripts (for example Gemini CLI): walk the tree.
+        whole = _load_whole_json(transcript)
+        if whole is not None:
+            agent_tool = agent_tool or "unknown (JSON transcript)"
+            for key, value in _walk(whole):
+                if key == "model" and isinstance(value, str) and value:
+                    models[value] += 1
+                    last_model = value
+                elif key == "functionCall" and isinstance(value, dict) and value.get("name"):
+                    tools[str(value["name"])] += 1
+                elif key in {"sessionId", "session_id"} and isinstance(value, str):
+                    session_ids.add(value)
+                elif key == "role" and value == "user":
+                    user_turns += 1
+            records = 1
 
     tool_names = set(tools)
     limitations = []

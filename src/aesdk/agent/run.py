@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from aesdk.agent.ai_passport import build_ai_passport
+from aesdk.agent.conformance import ConformanceResult, check_code_conformance, verify_outputs
 from aesdk.agent.preflight import PreflightResult, preflight
 from aesdk.config import config
 from aesdk.core.project import Project
@@ -21,12 +22,22 @@ class AnalysisRunResult:
     blob_path: str | None
     warning_acknowledgement_required: bool = False
     ai_lock: dict[str, Any] | None = None
+    code_check: ConformanceResult | None = None
+    output_check: dict[str, Any] | None = None
+    code_check_overridden: bool = False
 
     @property
     def blocked(self) -> bool:
         sandbox_blocked = bool(self.sandbox and self.sandbox.status == "block")
         ai_lock_blocked = bool(self.ai_lock and self.ai_lock.get("status") == "block")
-        return self.preflight.blocked or self.warning_acknowledgement_required or sandbox_blocked or ai_lock_blocked
+        code_blocked = bool(self.code_check and self.code_check.blocked and not self.code_check_overridden)
+        return (
+            self.preflight.blocked
+            or self.warning_acknowledgement_required
+            or sandbox_blocked
+            or ai_lock_blocked
+            or code_blocked
+        )
 
     @property
     def status(self) -> str:
@@ -34,6 +45,8 @@ class AnalysisRunResult:
             return "warn"
         if self.blocked:
             return "block"
+        if self.output_check and self.output_check.get("status") in {"fail", "warn"}:
+            return "warn"
         return self.sandbox.status if self.sandbox else self.preflight.status
 
 
@@ -51,8 +64,15 @@ def run_analysis(
     policy_version: str = "1.0.0",
     acknowledge_warnings: bool = False,
     timeout_seconds: int | None = None,
+    code_check_override: str | None = None,
 ) -> AnalysisRunResult:
-    """Run preflight, then execute analysis code only if governance passes."""
+    """Run preflight, check the code against the plan, execute, then verify the output.
+
+    Execution happens only if governance passes and the code implements the
+    registered plan (outcome, treatment, fixed effects, standard errors). A
+    code-check block can be overridden only with a written justification
+    (``code_check_override``), which is recorded in ``.aesdk.json``.
+    """
 
     gate = preflight(method=method, pap_path=pap_path, proposal=proposal, conformance=conformance)
     if gate.blocked:
@@ -98,6 +118,31 @@ def run_analysis(
             sandbox=None,
             blob_path=str(project.blob_path),
         )
+    code_check = check_code_conformance(active_code, active_language, project.pap, gate.proposal or {})
+    project.record_check("code_conformance", code_check.to_dict())
+    overridden = False
+    if code_check.blocked:
+        if code_check_override and code_check_override.strip():
+            project.record_check(
+                "code_check_override",
+                {
+                    "rule_ids": [f.code for f in code_check.findings if f.severity == "error"],
+                    "justification": code_check_override.strip(),
+                },
+            )
+            overridden = True
+        else:
+            return AnalysisRunResult(
+                preflight=gate, sandbox=None, blob_path=str(project.blob_path), code_check=code_check
+            )
+    elif code_check.status == "warn" and not acknowledge_warnings:
+        return AnalysisRunResult(
+            preflight=gate,
+            sandbox=None,
+            blob_path=str(project.blob_path),
+            warning_acknowledgement_required=True,
+            code_check=code_check,
+        )
     if _has_ai_use_metadata(project.pap, gate.proposal or {}):
         ai_lock = build_ai_passport(
             pap=project.pap,
@@ -108,7 +153,9 @@ def run_analysis(
         _attach_execution_code_check(ai_lock, code=active_code, code_path=code_path)
         project.record_ai_lock(ai_lock)
         if ai_lock.get("status") == "block":
-            return AnalysisRunResult(preflight=gate, sandbox=None, blob_path=str(project.blob_path), ai_lock=ai_lock)
+            return AnalysisRunResult(
+                preflight=gate, sandbox=None, blob_path=str(project.blob_path), ai_lock=ai_lock, code_check=code_check
+            )
         if ai_lock.get("status") == "warn" and not acknowledge_warnings:
             return AnalysisRunResult(
                 preflight=gate,
@@ -116,14 +163,33 @@ def run_analysis(
                 blob_path=str(project.blob_path),
                 warning_acknowledgement_required=True,
                 ai_lock=ai_lock,
+                code_check=code_check,
             )
     sandbox = project.execute(active_code, language=active_language, timeout_seconds=timeout_seconds)
+    output_check = None
+    if sandbox.status != "block":
+        output_check = verify_outputs(_run_output_text(sandbox), project.pap, gate.proposal or {})
+        project.record_check("output_verification", output_check)
     return AnalysisRunResult(
         preflight=gate,
         sandbox=sandbox,
         blob_path=str(project.blob_path),
         ai_lock=ai_lock if _has_ai_use_metadata(project.pap, gate.proposal or {}) else None,
+        code_check=code_check,
+        output_check=output_check,
+        code_check_overridden=overridden,
     )
+
+
+def _run_output_text(sandbox: SandboxResult) -> str:
+    parts = [sandbox.stdout or "", sandbox.stderr or ""]
+    log_path = (sandbox.artifacts or {}).get("stata_log_path")
+    if log_path:
+        try:
+            parts.append(Path(log_path).read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+    return "\n".join(parts)
 
 
 def _has_ai_use_metadata(pap: dict[str, Any], proposal: dict[str, Any]) -> bool:

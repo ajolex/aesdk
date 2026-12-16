@@ -249,3 +249,56 @@ def test_shell_heredoc_write_of_estimation_code_needs_a_check(project: Path) -> 
     assert pre_tool_use(_bash("python summarize.py > out.txt 2>&1", project)).action == "allow"
     _record(project, "pass")
     assert pre_tool_use(_bash(command, project)).action == "allow"
+
+
+def test_copilot_camelcase_payload_and_reply(project: Path) -> None:
+    payload = {"sessionId": "s", "cwd": str(project), "toolName": "bash", "toolArgs": json.dumps({"command": "python analysis.py"})}
+    code, out, _ = run_hook("pre-tool-use", json.dumps(payload))
+    reply = json.loads(out)
+    assert code == 0 and reply["permissionDecision"] == "deny" and "hookSpecificOutput" not in reply
+    create = {"sessionId": "s", "cwd": str(project), "toolName": "create", "toolArgs": json.dumps({"path": "m.py", "file_text": "import pyfixest"})}
+    assert json.loads(run_hook("pre-tool-use", json.dumps(create))[1])["permissionDecision"] == "deny"
+    start = json.loads(run_hook("session-start", json.dumps({"sessionId": "s", "cwd": str(project)}))[1])
+    assert "AESDK" in start["additionalContext"]
+
+
+def test_claude_reply_also_carries_copilot_fields(project: Path) -> None:
+    reply = json.loads(run_hook("pre-tool-use", json.dumps(_bash("python analysis.py", project)))[1])
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert reply["permissionDecision"] == "deny"
+
+
+def test_gemini_payload_and_reply(project: Path) -> None:
+    shell = {"hook_event_name": "BeforeTool", "cwd": str(project), "tool_name": "run_shell_command", "tool_input": {"command": "Rscript model.R"}}
+    reply = json.loads(run_hook("pre-tool-use", json.dumps(shell))[1])
+    assert reply["decision"] == "deny" and "aesdk agent run" in reply["reason"]
+    write = {"hook_event_name": "BeforeTool", "cwd": str(project), "tool_name": "write_file", "tool_input": {"file_path": "x.do", "content": "reg y x"}}
+    assert json.loads(run_hook("pre-tool-use", json.dumps(write))[1])["decision"] == "deny"
+    prompt = {"hook_event_name": "BeforeAgent", "cwd": str(project), "session_id": "g1", "prompt": "Run the IV"}
+    run_hook("user-prompt", json.dumps(prompt))
+    assert "Run the IV" in (project / ".aesdk" / "prompts.jsonl").read_text()
+
+
+def test_install_gemini_and_copilot_hooks(tmp_path: Path) -> None:
+    from aesdk.agent.hooks import install_copilot_hooks, install_gemini_hooks
+
+    settings = tmp_path / ".gemini" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"theme": "dark", "hooks": {"BeforeTool": [{"matcher": "x", "hooks": [{"type": "command", "command": "mine"}]}]}}))
+    install_gemini_hooks(tmp_path)
+    install_gemini_hooks(tmp_path)
+    data = json.loads(settings.read_text())
+    assert data["theme"] == "dark"
+    commands = [h["command"] for g in data["hooks"]["BeforeTool"] for h in g["hooks"]]
+    assert commands == ["mine", "aesdk hook pre-tool-use"]
+    copilot = json.loads(install_copilot_hooks(tmp_path).read_text())
+    assert copilot["version"] == 1 and copilot["hooks"]["preToolUse"][0]["bash"] == "aesdk hook pre-tool-use"
+
+
+def test_session_end_keeps_json_transcripts(project: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    transcript = tmp_path_factory.mktemp("g") / "chat.json"
+    transcript.write_text(json.dumps({"sessionId": "g1", "messages": [{"role": "user", "content": "hi"}, {"role": "model", "model": "gemini-3-pro"}]}))
+    session_end({"transcript_path": str(transcript), "session_id": "g1", "cwd": str(project)})
+    summary = json.loads((project / ".aesdk" / "sessions" / "g1.summary.json").read_text())
+    assert (project / ".aesdk" / "sessions" / "g1.json").exists()
+    assert summary["models_used"] == ["gemini-3-pro"]

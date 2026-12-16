@@ -224,5 +224,10 @@ class Project:
         )
         self._flush()
 
+    def record_check(self, event_type: str, payload: dict[str, Any]) -> None:
+        """Record a check result (for example code conformance) in the audit trail."""
+        self.blob.record(event_type, payload)
+        self._flush()
+
     def _flush(self) -> None:
         self.blob.save(self.blob_path)

@@ -389,7 +389,7 @@ def test_run_analysis_embeds_ai_lock_and_runtime_metadata(valid_pap_dict, tmp_pa
     assert ai_lock["runtime_metadata"][0]["metadata"]["session"]["reasoning_effort"] == "high"
     assert ai_lock["executed_code"]["matches_archived_code"] is True
     event_types = [event["event_type"] for event in blob["events"]]
-    assert event_types == ["init", "propose_model", "validate", "ai_lock", "execute"]
+    assert event_types == ["init", "propose_model", "validate", "code_conformance", "ai_lock", "execute", "output_verification"]
     ai_lock_event = next(event for event in blob["events"] if event["event_type"] == "ai_lock")
     assert ai_lock_event["payload"]["ai_lock"] == ai_lock
     assert ReplicationBlob.load(blob_path).verify_integrity()[0] is True
@@ -441,7 +441,7 @@ def test_run_analysis_blocks_when_ai_lock_code_file_does_not_match(valid_pap_dic
     assert result.status == "block"
     assert result.sandbox is None
     blob = json.loads(blob_path.read_text(encoding="utf-8"))
-    assert [event["event_type"] for event in blob["events"]] == ["init", "propose_model", "validate", "ai_lock"]
+    assert [event["event_type"] for event in blob["events"]] == ["init", "propose_model", "validate", "code_conformance", "ai_lock"]
     assert blob["metadata"]["ai_lock"]["executed_code"]["matches_archived_code"] is False
     codes = {item["code"] for item in blob["metadata"]["ai_lock"]["findings"]}
     assert "EXECUTED_CODE_NOT_ARCHIVED" in codes
