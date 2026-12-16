@@ -438,3 +438,17 @@ rules:
       authors: "AESDK"
       title: "AI Replicability Passport"
       year: 2026
+
+  - id: AI-REP-034
+    name: "AI Outputs In The Product Need Full Documentation"
+    severity: "warning"
+    estimators: []
+    data_structures: []
+    condition: "ai_used == true and (ai_output_used_as_data == true or ai_outputs_in_product_count > 0) and (text_missing(ai_access_method) or ai_access_date_count == 0 or ai_final_output_file_count == 0 or text_missing(ai_validation_criteria))"
+    requirement: "When an AI output appears, directly or transformed, in findings, tables, or exhibits, the package must record the access method and dates, the final output as used, and how the output was validated."
+    guidance: "Fill `access_method`, `access_dates`, `final_output_files`, and `validation_criteria` in `ai_use`, then run `aesdk agent package` to write the AI Use Statement and ai_documentation/ai_log.md."
+    reference:
+      authors: "World Bank Reproducible Research Repository"
+      title: "AI Reproducibility Guidelines"
+      year: 2026
+      url: "https://github.com/worldbank/wb-reproducible-research-repository"

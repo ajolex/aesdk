@@ -52,6 +52,16 @@ class ResearchLLM:
             path.write_text(text + "\n", encoding="utf-8")
         return path.as_posix()
 
+    def _system_file(self, system: str | None) -> str | None:
+        if not system:
+            return None
+        folder = self.archive / "system_prompts"
+        folder.mkdir(exist_ok=True)
+        path = folder / f"{_sha256(system)[:16]}.txt"
+        if not path.exists():
+            path.write_text(system, encoding="utf-8")
+        return path.as_posix()
+
     def _append(self, path: Path, record: dict[str, Any]) -> None:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
@@ -65,6 +75,7 @@ class ResearchLLM:
         system: str | None,
         schema_file: str | None,
         batch_id: str | None = None,
+        max_tokens: int | None = None,
     ) -> None:
         self._append(
             self.calls_path,
@@ -75,8 +86,10 @@ class ResearchLLM:
                 "prompt": prompt,
                 "prompt_sha256": _sha256(prompt),
                 "system": system,
+                "system_prompt_file": self._system_file(system),
                 "schema_file": schema_file,
                 "batch_id": batch_id,
+                "max_tokens": max_tokens,
                 "provider": response.provider,
                 "requested_model": response.requested_model,
                 "served_model": response.model,
@@ -106,7 +119,9 @@ class ResearchLLM:
         response = self.adapter.generate(
             prompt, system=system, schema=schema, max_tokens=max_tokens, temperature=temperature
         )
-        self._record(response, record_id=record_id, prompt=prompt, system=system, schema_file=schema_file)
+        self._record(
+            response, record_id=record_id, prompt=prompt, system=system, schema_file=schema_file, max_tokens=max_tokens
+        )
         return response
 
     def submit_batch(
@@ -129,6 +144,7 @@ class ResearchLLM:
                 "settings": self.adapter.settings(),
                 "system": system,
                 "schema_file": self._schema_file(schema),
+                "max_tokens": max_tokens,
                 "prompts": prompts,
             },
         )
@@ -149,6 +165,7 @@ class ResearchLLM:
                     system=submitted.get("system"),
                     schema_file=submitted.get("schema_file"),
                     batch_id=batch_id,
+                    max_tokens=submitted.get("max_tokens"),
                 )
         return results
 
@@ -192,6 +209,23 @@ class ResearchLLM:
         }
         if settings.get("effort"):
             block["reasoning_effort"] = settings["effort"]
+        dates = sorted({str(c["timestamp"])[:10] for c in calls if c.get("timestamp")})
+        system_files = sorted({c["system_prompt_file"] for c in calls if c.get("system_prompt_file")})
+        max_tokens = sorted({int(c["max_tokens"]) for c in calls if c.get("max_tokens")})
+        batched = sum(1 for c in calls if c.get("batch_id"))
+        block["access_method"] = "api"
+        if dates:
+            block["access_dates"] = dates
+        if system_files:
+            block["system_prompt_files"] = system_files
+        if max_tokens:
+            block["max_tokens"] = max_tokens[-1]
+        block["items_processed"] = len(calls)
+        block["processing_structure"] = (
+            f"{len(calls)} item(s) sent one per request"
+            + (f"; {batched} of them through {len(batch_ids)} Message Batch(es)" if batched else "")
+            + ". Every request and raw response is in calls.jsonl."
+        )
         if batch_ids:
             block["batch_ids"] = batch_ids
         if schema_files:

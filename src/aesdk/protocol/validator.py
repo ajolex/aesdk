@@ -884,6 +884,11 @@ class ValidationContext:
                 self._field_base_dirs("code_files", ai_use_provenance),
             ),
             "ai_agent_autonomy": ai_use.get("agent_autonomy"),
+            "ai_outputs_in_product_count": len(_as_list(ai_use.get("outputs_in_product", []))),
+            "ai_access_date_count": len(_as_list(ai_use.get("access_dates", []))),
+            "ai_access_method": ai_use.get("access_method"),
+            "ai_final_output_file_count": len(_as_list(ai_use.get("final_output_files", []))),
+            "ai_validation_criteria": ai_use.get("validation_criteria") or ai_use.get("qa_sample_plan"),
             "ai_session_file_count": len(_as_list(ai_use.get("session_files", []))),
             "ai_session_file_missing_count": _file_missing_count(
                 ai_use.get("session_files", []),

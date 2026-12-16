@@ -43,6 +43,7 @@ _EXPORTS = {
     "install_claude_hooks": "hooks",
     "write_skills": "skills",
     "check_code": "conformance",
+    "write_replication_package": "package",
     "check_code_conformance": "conformance",
     "verify_outputs": "conformance",
 }

@@ -868,6 +868,36 @@ def agent_check_code_cmd(
         raise typer.Exit(code=1)
 
 
+@agent_app.command("package")
+def agent_package_cmd(
+    pap: Path = typer.Option(..., exists=True, help="Pre-analysis plan (pap.yaml)."),
+    proposal: Path | None = typer.Option(None, exists=True, help="Proposal JSON."),
+    output_dir: Path | None = typer.Option(None, "--output-dir", help="Package folder (default: the PAP's folder)."),
+    blob: Path | None = typer.Option(None, exists=True, help="Audit record (default: .aesdk.json next to the PAP)."),
+    readme: bool = typer.Option(True, "--readme/--no-readme", help="Write or update README.md's AI Use Statement."),
+    output_format: str = typer.Option("text", "--format", help="text|json"),
+) -> None:
+    """Write replication-package documentation: AI Use Statement, ai_documentation/ai_log.md, AI passport.
+
+    Follows the World Bank AI reproducibility guidelines and the AEA Data Editor README structure.
+    """
+
+    from aesdk.agent.package import write_replication_package
+
+    result = write_replication_package(
+        pap_path=pap, proposal_path=proposal, output_dir=output_dir, blob_path=blob, write_readme=readme
+    )
+    if output_format.lower() == "json":
+        typer.echo(json.dumps(result.to_dict(), indent=2))
+        return
+    typer.echo(f"status={result.status} ai_output_in_product={result.in_scope}")
+    typer.echo(f"AI Use Statement: {result.statement}")
+    for path in result.files_written:
+        typer.echo(f"written={path}")
+    if result.missing_fields:
+        typer.echo("Still needed in ai_use (marked MISSING in ai_log.md): " + ", ".join(result.missing_fields))
+
+
 @agent_app.command("template")
 def agent_template_cmd(
     target: str = typer.Option("AGENTS.md", help="Template name: AGENTS.md or CLAUDE.md"),

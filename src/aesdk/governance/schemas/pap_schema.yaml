@@ -246,11 +246,11 @@ properties:
       role:
         oneOf:
           - type: string
-            enum: [code_generation, text_classification, data_extraction, variable_construction, literature_summarization, translation, editing, other]
+            enum: [code_generation, text_classification, data_extraction, variable_construction, summarization, narrative_drafting, literature_summarization, translation, editing, other]
           - type: array
             items:
               type: string
-              enum: [code_generation, text_classification, data_extraction, variable_construction, literature_summarization, translation, editing, other]
+              enum: [code_generation, text_classification, data_extraction, variable_construction, summarization, narrative_drafting, literature_summarization, translation, editing, other]
       languages:
         oneOf:
           - type: string
@@ -270,6 +270,29 @@ properties:
       model_metadata_unavailable_reason: {type: string}
       temperature: {type: number, minimum: 0}
       reasoning_effort: {type: string}
+      access_method:
+        type: string
+        enum: [web_interface, api, institutional_license, coding_agent]
+      access_dates:
+        type: array
+        items: {type: string}
+      prompt_language: {type: string}
+      system_prompt_files:
+        type: array
+        items: {type: string}
+      max_tokens: {type: integer, minimum: 1}
+      processing_structure: {type: string}
+      items_processed: {type: integer, minimum: 0}
+      outputs_in_product:
+        type: array
+        items: {type: string}
+      final_output_files:
+        type: array
+        items: {type: string}
+      output_changes: {type: string}
+      review_process: {type: string}
+      validation_criteria: {type: string}
+      reviewer: {type: string}
       thinking_budget_tokens: {type: integer, minimum: 0}
       agent_autonomy:
         type: string

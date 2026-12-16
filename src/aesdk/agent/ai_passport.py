@@ -113,6 +113,12 @@ def build_ai_passport(
         merged.get("structured_output_schema_files", []),
     )
     agent_sessions = _agent_session_summary(session_files)
+    system_prompt_files = _file_records(
+        _base_for("system_prompt_files", provenance, base_dirs), merged.get("system_prompt_files", [])
+    )
+    final_output_files = _file_records(
+        _base_for("final_output_files", provenance, base_dirs), merged.get("final_output_files", [])
+    )
     artifact_hashes = {
         "prompt_files": prompt_files,
         "output_files": output_files,
@@ -126,6 +132,8 @@ def build_ai_passport(
         "session_files": session_files,
         "memory_files": memory_files,
         "structured_output_schema_files": schema_files,
+        "system_prompt_files": system_prompt_files,
+        "final_output_files": final_output_files,
     }
     findings = _passport_findings(
         merged,
@@ -139,7 +147,7 @@ def build_ai_passport(
         review_files,
         runtime_metadata_files,
         runtime_metadata,
-        [*session_files, *memory_files, *schema_files],
+        [*session_files, *memory_files, *schema_files, *system_prompt_files, *final_output_files],
         agent_sessions,
     )
     validation_base_dirs = [Path.cwd(), *base_dirs.values()]
@@ -457,6 +465,19 @@ def _public_ai_use(ai_use: dict[str, Any]) -> dict[str, Any]:
         "top_p",
         "reasoning_effort",
         "thinking_budget_tokens",
+        "access_method",
+        "access_dates",
+        "prompt_language",
+        "system_prompt_files",
+        "max_tokens",
+        "processing_structure",
+        "items_processed",
+        "outputs_in_product",
+        "final_output_files",
+        "output_changes",
+        "review_process",
+        "validation_criteria",
+        "reviewer",
         "agent_autonomy",
         "session_files",
         "memory_files",

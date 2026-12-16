@@ -13,6 +13,7 @@ from ._version import __version__
 
 _EXPORTS = {
     "check_code": "aesdk.agent",
+    "write_replication_package": "aesdk.agent",
     "check_code_conformance": "aesdk.agent",
     "verify_outputs": "aesdk.agent",
     "AgentContext": "aesdk.agent",
